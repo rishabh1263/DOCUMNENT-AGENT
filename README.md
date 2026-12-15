@@ -95,6 +95,10 @@ No real documents are stored in this repository. The tests generate their own im
 | `app/data/ifsc/ifsc.sqlite` | RBI IFSC master (public data), used to name a statement's bank from its IFSC |
 | `app/security/` | auth and the upload gate (file type, PDF scripts, renamed executables) |
 
+## Batch tester (Streamlit)
+
+`tester/`: point it at a folder of PAN / DL / Voter ID / Passport files. Every file goes through this API, and you get an Excel report of what is right, what is wrong, whose problem it is and what needs a fix. Run `tester\run_ui.bat` and open http://localhost:8501. See `tester/README.md`.
+
 ## Known limits
 
 - **Sale deeds:** only the e-Stamp certificate page is read, not the deed body. The four sale-deed samples tested at build time were not recognised (also in the source system).

@@ -9,3 +9,5 @@ runtime/
 logs/
 *.log
 samples/
+
+*.xlsx
