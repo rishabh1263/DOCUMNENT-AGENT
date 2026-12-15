@@ -29,6 +29,68 @@ with st.sidebar:
         except Exception as exc:  # noqa: BLE001
             st.error(f"API not reachable: {exc}")
 
+
+# ------------------------------------------------------------------------------------------------- one result card --
+_VERDICT_COLOR = {"OK": "green", "PROBLEM": "red", "CHECK": "orange"}
+_RESULT_COLOR = {"SUCCESS": "green", "REVIEW": "orange", "REJECTED": "red", "FAILED": "red"}
+_ICON = {"OK": "✅", "PROBLEM": "❌", "CHECK": "⚠️"}
+_IMAGES = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
+
+
+def _preview(path: str) -> None:
+    p = Path(path)
+    if p.suffix.lower() in _IMAGES and p.is_file():
+        st.image(str(p), width="stretch")
+    elif p.suffix.lower() == ".pdf" and p.is_file():
+        try:
+            import pymupdf as fitz  # first page as a picture
+
+            with fitz.open(p) as doc:
+                st.image(doc[0].get_pixmap(dpi=60).tobytes("png"), width="stretch")
+                st.caption(f"PDF, {doc.page_count} page(s)")
+        except Exception:  # noqa: BLE001
+            st.markdown("### 📄 PDF")
+    else:
+        st.markdown("### 📄")
+
+
+def render_card(r) -> None:
+    v = r.verdict.split(" ")[0]
+    with st.container(border=True):
+        head = st.columns([5, 2, 2, 1.4])
+        head[0].markdown(f"#### {_ICON.get(v, '•')} {r.file}")
+        head[1].badge(r.verdict, color=_VERDICT_COLOR.get(v, "gray"))
+        head[2].badge(f"API: {r.result or '-'}", color=_RESULT_COLOR.get(r.result, "gray"))
+        head[3].markdown(f"⏱ **{r.seconds:.1f}s**")
+        left, right = st.columns([1, 2.4])
+        with left:
+            _preview(r.path)
+        with right:
+            st.markdown(f"**Detected:** {r.detected or '-'} &nbsp;&nbsp; **Slot:** {r.slot}"
+                        + (f" &nbsp;&nbsp; **Expected:** {r.expected_result}" if r.expected_result else ""))
+            if r.fields:
+                bad = {m.split(":")[0] for m in r.mismatches} | {p.split(" ")[0] for p in r.format_problems}
+                st.dataframe([{"Field": k.replace("_", " ").title(), "Value": str(val),
+                               "OK?": "❌" if k in bad else "✅"} for k, val in r.fields.items()]
+                             + [{"Field": k.replace("_", " ").title(), "Value": "(not read)", "OK?": "❌"}
+                                for k in r.missing],
+                             hide_index=True, width="stretch")
+            else:
+                st.caption("No fields returned.")
+            ok_col, bad_col = st.columns(2)
+            with ok_col:
+                st.markdown("**✅ What is right**")
+                st.markdown("\n".join(f"- {x}" for x in r.right) or "-")
+            with bad_col:
+                st.markdown("**❌ What is wrong**")
+                st.markdown("\n".join(f"- {x}" for x in r.wrong) or "- Nothing")
+            fixes = [f for f in dict.fromkeys(r.fixes) if f and f != "-"]
+            if fixes:
+                (st.error if v == "PROBLEM" else st.warning)(
+                    f"🛠 **Fix needed** ({r.whose or 'check'}):\n\n" + "\n".join(f"- {f}" for f in fixes))
+            elif v == "OK":
+                st.success("No fix needed.")
+
 labels = {k: v.get("label", k) for k, v in (tester.rules().get("documents") or {}).items()}
 c1, c2 = st.columns([1, 2])
 slot = c1.selectbox("Document type (the upload slot)", list(labels) + ["AUTO"],
@@ -97,11 +159,27 @@ if "report" in st.session_state:
     m[2].metric("Problem (API fix)", prob)
     m[3].metric("Check the file", chk)
     m[4].metric("Avg time (s)", round(sum(r.seconds for r in rows) / n, 1))
-    st.dataframe([{"File": r.file, "Verdict": r.verdict, "API result": r.result, "Detected": r.detected,
-                   "Time (s)": round(r.seconds, 1), "Fields read": ", ".join(f"{k}: {v}" for k, v in r.fields.items()),
-                   "What is wrong": " | ".join(r.wrong) or "-", "Whose problem": r.whose or "-",
-                   "Fix needed": " | ".join(dict.fromkeys(r.fixes)) or "-"} for r in rows],
-                 width="stretch", hide_index=True)
     st.success(f"Excel saved: {out}")
     st.download_button("⬇ Download Excel report", out.read_bytes(), file_name=out.name,
-                       mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+                       mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", key="dl_top")
+
+    cards, table = st.tabs(["📄 Per file", "📋 Table"])
+    with cards:
+        f1, f2 = st.columns([2, 3])
+        show = f1.multiselect("Show", ["PROBLEM", "CHECK", "OK"], default=["PROBLEM", "CHECK", "OK"])
+        find = f2.text_input("Search file name", "")
+        picked = [r for r in rows if any(r.verdict.startswith(v) for v in show)
+                  and find.lower() in r.file.lower()]
+        # problems first, then checks, then OK -- what needs attention is on top
+        order = {"PROBLEM": 0, "CHECK": 1, "OK": 2}
+        picked.sort(key=lambda r: (order.get(r.verdict.split(" ")[0], 3), r.file))
+        st.caption(f"{len(picked)} of {len(rows)} file(s)")
+        for r in picked:
+            render_card(r)
+    with table:
+        st.dataframe([{"File": r.file, "Verdict": r.verdict, "API result": r.result, "Detected": r.detected,
+                       "Time (s)": round(r.seconds, 1),
+                       "Fields read": ", ".join(f"{k}: {v}" for k, v in r.fields.items()),
+                       "What is wrong": " | ".join(r.wrong) or "-", "Whose problem": r.whose or "-",
+                       "Fix needed": " | ".join(dict.fromkeys(r.fixes)) or "-"} for r in rows],
+                     width="stretch", hide_index=True)

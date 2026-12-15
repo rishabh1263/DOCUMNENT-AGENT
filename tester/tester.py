@@ -37,6 +37,7 @@ def rules() -> dict:
 class Row:
     file: str
     slot: str
+    path: str = ""
     http: int | None = None
     result: str = ""
     detected: str = ""
@@ -208,7 +209,7 @@ def run(files: list[Path], slot: str, url: str = DEFAULT_URL, token: str = "", e
     out: list[Row | None] = [None] * len(files)
 
     def one(i: int, p: Path) -> None:
-        row = Row(file=p.name, slot=slot)
+        row = Row(file=p.name, slot=slot, path=str(p))
         row.http, body, row.seconds, row.error = call_api(p, slot, url, token)
         judge(row, body, cfg, expected.get(p.name.lower()) if expected else None)
         out[i] = row
