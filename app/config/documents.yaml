@@ -102,17 +102,30 @@ verification:
 
     documents:
       PAN:
-        # A card with a clean number, no name and no date of birth is a
-        # readable card, not a verified identity document.
+        # OWNER'S PAN ELEMENT TABLE (2026-12-15): PAN number, name, date of birth, photograph (18+), signature and
+        # hologram are mandatory; father's name and QR are not. A mandatory element not found -> MANUAL REVIEW (a
+        # person looks), never a reject on that alone. Photograph: photo_required below; signature:
+        # signature.card_signature_required; hologram: not judged (a phone photo cannot show it reliably).
         required_fields: [pan_number, name, date_of_birth]
+        photo_required: true
+        photo_exempt_under_age: 18      # a minor's PAN carries no photograph
         # A CAPTION PRINTED WITH NO VALUE (owner 2026-12-14): the card shows "Father's Name" but nothing under
         # it -- erased, cut or edited -- is REVIEW (REQUIRED_FIELD_MISSING), never a pass. A card WITHOUT the
         # caption (a company PAN) is not asked for it. Captions compared letters-only, upper case.
         required_when_captioned:
           father_name: ["FATHERSNAME", "FATHERNAME", "पिताकानाम"]
+        # A VALUE THAT IS NOT A VALUE (negative test 2026-12-15): the name or father's name hidden / erased, and the
+        # reader took what was left next to the caption -- "AME" (of "Name"), "DATE" (of "Date of Birth") -- or noise
+        # read at low confidence ("ADE TR" 0.61, "MSGOANEG" 0.57), and the card PASSED. A name every word of which is
+        # one of these words (or a 3+ letter piece of one) is not read; a name read below min_value_confidence does
+        # not fill a printed caption (required_when_captioned -> REVIEW).
+        caption_words: [NAME, FATHER, FATHERS, DATE, BIRTH, SIGNATURE, PERMANENT, ACCOUNT, NUMBER, CARD, INCOME,
+                        TAX, DEPARTMENT, GOVT, GOVERNMENT, INDIA]
+        min_value_confidence: 0.70
         checks:
           structure: true        # holder-type character in position four
-          name_initial: true     # fifth character vs the printed name
+          name_initial: true     # fifth character vs the printed name OR the father's name (a married woman's PAN
+                                 # keeps her maiden surname, which her father's name carries)
           date_plausible: true
           # Consistency between the card's own fields. REVIEW by default;
           # none of them establishes authenticity.
@@ -127,7 +140,10 @@ verification:
           # refers to. The check is sound; the name field is not read
           # reliably enough to refuse a customer's document on it.
           # Set `review` or `fail` to act on it instead.
-          name_initial: advisory
+          # 2026-12-15: REVIEW, now that the father's name counts too (real corpus: 0 of 31 genuine PANs mismatch
+          # name + father; 1 of 31 mismatched the name alone -- a married woman). A hidden name read as "PANAOA"
+          # passed as advisory.
+          name_initial: review
 
       DRIVING_LICENCE:
         required_fields: [dl_number, name, date_of_birth]
@@ -316,6 +332,10 @@ signature:
   # name), e-DL, a minor's passport (thumb impression). On an ID CARD a blank signature space is never a FAIL: it goes
   # to a person (REVIEW). On these variants it is not judged at all. The stand-alone signature upload keeps its rule.
   card_not_judged_text: ["e-Permanent Account Number", "e-PAN", "Instant e-PAN"]
+  # A SIGNATURE IS REQUIRED on these cards (owner 2026-12-15: "sign hona hi chahiye ... manual review me"): no
+  # signature found -> REVIEW (a person looks), never a pass, never a reject. The variants above are exempt.
+  # QR on the PAN is NOT required (owner 2026-12-15: "qr ko mand mt rakho").
+  card_signature_required: [PAN]
   card_not_judged_pan_holder_types: [A, B, C, E, F, G, H, J, K, L, T]    # PAN position four: every holder but "P"
   # A PICTURE, NOT A SIGNATURE (2026-10-22: a colourful clip-art of a feather and hands was VERIFIED). A signature is
   # one ink on paper: even a blue / red pen colours only a few % of the image. Rejected when more than

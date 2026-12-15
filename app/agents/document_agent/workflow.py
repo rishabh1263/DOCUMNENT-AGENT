@@ -2022,7 +2022,34 @@ def _repaired_identifiers(result: Any) -> list[str]:
     for w in (getattr(result, "warnings", None) or []):
         if str(w).startswith("identifier_repaired="):
             out += [n for n in str(w).split("=", 1)[1].split(",") if n and n not in out]
+    if "pan_number" in out and _pan_repair_corroborated(result):
+        out.remove("pan_number")
     return out
+
+
+#: PAN holder types (the fourth character): P person, C company, H HUF, F firm, A AOP, T trust, B BOI, L local
+#: authority, J artificial juridical person, G government
+_PAN_HOLDER_TYPES = frozenset("PCHFATBLJG")
+
+
+def _pan_repair_corroborated(result: Any) -> bool:
+    """A look-alike-repaired PAN (1->I, 0->O ...) that the card itself confirms (2026-12-15, owner: "strict mat rakho";
+    a clear card's "ABCPI1234F" read as "ABCP11234F" went to REVIEW): the repaired number is a valid PAN, its fourth
+    character a holder type, and its fifth the initial of a word of the printed name. A repair only ever moves a
+    character to the KIND its position needs (pipeline repair), so a number confirmed by its own name initial is the
+    printed one. An EPIC / DL repair keeps its REVIEW: those numbers carry no such self-check."""
+    import re as _re
+
+    fields = getattr(result, "fields", None) or {}
+
+    def value(name: str) -> str:
+        f = fields.get(name)
+        return str(getattr(f, "value", f) or "").strip().upper()
+
+    pan, name = value("pan_number"), value("name")
+    if not _re.fullmatch(r"[A-Z]{5}\d{4}[A-Z]", pan) or pan[3] not in _PAN_HOLDER_TYPES or not name:
+        return False
+    return any(w[0] == pan[4] for w in _re.findall(r"[A-Z]+", name))
 SCREEN_RECAPTURE = "SCREEN_RECAPTURE"
 
 #: Fields with no check digit or format to catch a misread: on a SEVERE capture a reviewer reads them even on a pass.

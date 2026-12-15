@@ -504,7 +504,51 @@ def _could_not_establish(by_name: dict) -> bool:
             or not _passed(by_name, "signature_not_blank"))
 
 
-def _apply_signature_policy(image, tokens, checks: list, reasons: list) -> None:
+_VALUE_LINE = re.compile(r"\d{2}\s*[/-]\s*\d{2}\s*[/-]\s*\d{4}|[A-Z]{5}\s*\d{4}\s*[A-Z]")
+
+
+def _signed_below_values(image, tokens) -> bool:
+    """A signature on a card whose "Signature" caption the OCR did not read (2026-12-15: 6 of 31 genuine PANs --
+    old layouts, phone-screen photos -- went to review for "no signature"). The holder signs below the last printed
+    value (the PAN number on the old card, the date of birth on the new): that strip, the card's own printed words
+    whited out, judged like a signature upload. Ink there -> signed. Any failure -> False (a person looks)."""
+    try:
+        import io
+
+        from PIL import ImageDraw
+
+        from app.agents.signature import presence
+
+        card = _card_tokens([t for t in tokens or [] if (t.x1 - t.x0) > 0 and (t.y1 - t.y0) > 0])
+        values = [t for t in card if _VALUE_LINE.search(str(getattr(t, "text", "")).upper())]
+        if image is None or not values:
+            return False
+        anchor = max(values, key=lambda t: t.y1)
+        line = sorted(t.y1 - t.y0 for t in card)[len(card) // 2]
+        stamp_top = min([t.y0 for t in tokens if t not in card and t.y0 > anchor.y1] or [image.height])
+        box = (int(max(0, min(t.x0 for t in card))), int(anchor.y1),
+               int(min(image.width, max(t.x1 for t in card))), int(min(stamp_top, anchor.y1 + 3.5 * line)))
+        if box[2] - box[0] < 20 or box[3] - box[1] < 8:
+            return False
+        strip = image.convert("RGB").crop(box)
+        draw = ImageDraw.Draw(strip)
+        for t in card:                       # the card's own print in the strip is not a signature
+            if t.y1 > box[1] and t.y0 < box[3]:
+                draw.rectangle([t.x0 - box[0] - 2, t.y0 - box[1] - 2, t.x1 - box[0] + 2, t.y1 - box[1] + 2],
+                               fill="white")
+        buf = io.BytesIO()
+        strip.save(buf, "PNG")
+        verdict = presence.check(buf.getvalue(), ocr=lambda grey: (0, 0.0), source="capture")
+        blank = verdict["status"] == presence.REJECTED and any(
+            r in (presence.SIGNATURE_PRESENCE_BLANK, presence.SIGNATURE_PRESENCE_DOT, presence.SIGNATURE_PRESENCE_LINE)
+            for r in verdict["reasons"])
+        return not blank
+    except Exception:  # noqa: BLE001 - not established: a person looks
+        logger.debug("signature strip below the values could not be judged", exc_info=True)
+        return False
+
+
+def _apply_signature_policy(image, tokens, checks: list, reasons: list, document_class=None) -> None:
     """THE CARD'S SIGNATURE UNDER THE HRMS RULE (owner 2026-12-02: "hrms ka reference leke docs agent me apply"),
     documents.yaml signature.policy = lenient:
 
@@ -524,6 +568,15 @@ def _apply_signature_policy(image, tokens, checks: list, reasons: list) -> None:
     if "SIGNATURE_CAPTION_MISSING" in reasons:
         reasons[:] = [r for r in reasons if r != "SIGNATURE_CAPTION_MISSING"]
         checks[:] = [c for c in checks if c.name != "signature_present"]
+        # A CARD THAT MUST CARRY A SIGNATURE (owner 2026-12-15, "sign hona hi chahiye -- manual review me"): no
+        # signature on it at all goes to a person (REVIEW), never a pass and never a reject. Not for a variant
+        # printed without one (Instant e-PAN, a company PAN -- signature.card_not_judged_*).
+        cls = str(getattr(document_class, "value", document_class) or "").upper()
+        if cls in _sig_config.card_signature_required() and not _sig_config.card_not_judged(
+                " ".join(str(getattr(t, "text", "")) for t in tokens or [])) \
+                and not _signed_below_values(image, tokens):
+            checks.append(QuickCheck(name="signature_not_blank", passed=False,
+                                     detail="no signature found on the card"))
         return
     if "SIGNATURE_STRIP_BLANK" not in reasons or image is None:
         return
@@ -973,6 +1026,41 @@ _PAN_WHOLE_ASPECT = 1.3
 _PAN_WHOLE_TEXT_SPAN = 0.8
 
 
+#: a camera app's stamp burnt into the photo: "17-06-2026 13:46 Someplace" (date + time, usually along an edge)
+_CAMERA_STAMP = re.compile(r"\b\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}\s*,?\s*\d{1,2}:\d{2}")
+_STAMP_DATE = re.compile(r"\b\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}\b")
+_STAMP_TIME = re.compile(r"^\s*\d{1,2}:\d{2}(?::\d{2})?\s*(?:[AaPp][Mm])?\s*$")
+
+
+def _card_tokens(toks: list) -> list:
+    """The tokens of the CARD: the line a camera stamp is on (date + time) is the camera's, not the card's, and must
+    not decide whether the card is cut (2026-12-15: two whole PANs photographed with a stamp along the bottom were
+    read as "cut at the bottom")."""
+    def same_line(a, b) -> bool:
+        return a.y0 <= (b.y0 + b.y1) / 2 <= a.y1 or b.y0 <= (a.y0 + a.y1) / 2 <= b.y1
+
+    def text(t) -> str:
+        return str(getattr(t, "text", "") or "")
+
+    # the date and the time as ONE token, or as two tokens on one line (an enhanced / rotated pass splits them)
+    stamps = [t for t in toks if _CAMERA_STAMP.search(text(t))
+              or (_STAMP_DATE.search(text(t)) and any(_STAMP_TIME.search(text(o)) for o in toks
+                                                       if o is not t and same_line(o, t)))]
+    if not stamps:
+        return toks
+    top = min(t.y0 for t in toks)
+    bottom = max(t.y1 for t in toks)
+    drop = set()
+    for s in stamps:
+        # the stamp is a BAND along an edge ("17-06-2026 13:46" over "Someplace"): from its line to that edge
+        if (s.y0 + s.y1) / 2 >= (top + bottom) / 2:
+            drop |= {id(t) for t in toks if (t.y0 + t.y1) / 2 >= s.y0}
+        else:
+            drop |= {id(t) for t in toks if (t.y0 + t.y1) / 2 <= s.y1}
+    kept = [t for t in toks if id(t) not in drop]
+    return kept if len(kept) >= 3 else toks
+
+
 def pan_card_incomplete(tokens, image_size) -> str | None:
     """Why this PAN photo shows only PART of the card, or None when nothing says so (2026-10-16).
 
@@ -984,7 +1072,7 @@ def pan_card_incomplete(tokens, image_size) -> str | None:
       * a required printed value missing (the date of birth or the PAN) AND text running into the top or bottom edge
         -> the card is cut there. Margins alone are NOT used: tight black-and-white scans put text at the edge.
     Neither header read at all is a poor read, not a cut card: the normal REVIEW handles it."""
-    toks = [t for t in tokens or [] if (t.x1 - t.x0) > 0 and (t.y1 - t.y0) > 0]
+    toks = _card_tokens([t for t in tokens or [] if (t.x1 - t.x0) > 0 and (t.y1 - t.y0) > 0])
     if len(toks) < 3 or not image_size:
         return None
     raw = " ".join(str(getattr(t, "text", "") or "") for t in toks)
@@ -1007,36 +1095,78 @@ def pan_card_incomplete(tokens, image_size) -> str | None:
         return "the left side of the card (INCOME TAX DEPARTMENT) is not in the image"
     top = min(t.y0 for t in toks) / height
     bottom = (image_size[1] - max(t.y1 for t in toks)) / height
-    has_pan = bool(re.search(r"[A-Z]{5}\d{4}[A-Z]", re.sub(r"[^A-Z0-9]", "", raw.upper())))
+    # the PAN as OCR prints it OR once each position holds its own kind of character (2026-12-15: a clear card whose
+    # "ABCPI1234F" was read "ABCP11234F" counted as "PAN missing" and, with a camera time-stamp at the bottom edge,
+    # was REJECTED as a cut card)
+    plain = re.sub(r"[^A-Z0-9]", "", raw.upper())
+    has_pan = bool(re.search(r"[A-Z]{5}\d{4}[A-Z]", plain)) or _repaired_pan(DocumentClass.PAN, raw) is not None
     if (not _PAN_DATE.search(raw) or not has_pan) and min(top, bottom) < _PAN_EDGE_MARGIN:
         return "the card is cut at the " + ("bottom" if bottom <= top else "top") + " and printed values are missing"
     return None
 
 
-def _pan_values_missing(tokens) -> str | None:
-    """A PAN whose BOTH headers are read (it is a PAN card, its top is in the image) but whose date of birth is not:
-    every PAN prints one, so the lower part of the card is cut off or unreadable (2026-12-04, owner: a half-cut PAN
-    came back with only REQUIRED_FIELD_MISSING and every check PASS). Says so; never FAILs on its own."""
-    toks = [t for t in tokens or [] if (t.x1 - t.x0) > 0 and (t.y1 - t.y0) > 0]
+def _pan_values_missing(tokens, image_size=None) -> str | None:
+    """A PAN whose BOTH headers are read (it is a PAN card, its top is in the image) but whose date of birth is not,
+    AND whose text runs into the bottom edge of the image: the lower part of the card is cut off (2026-12-04, owner:
+    a half-cut PAN came back with only REQUIRED_FIELD_MISSING and every check PASS). Says so; never FAILs on its own.
+
+    2026-12-15 (owner: "jo chahiye vo mila to pass"): a whole card whose date of birth is only UNREADABLE -- glare, a
+    finger, a phone screen's reflection -- keeps a margin below its text and is not flagged; the date of birth is not
+    a required PAN field (PAN number + name are)."""
+    toks = _card_tokens([t for t in tokens or [] if (t.x1 - t.x0) > 0 and (t.y1 - t.y0) > 0])
     if len(toks) < 3:
         return None
     raw = " ".join(str(getattr(t, "text", "") or "") for t in toks)
     compact = re.sub(r"[^A-Z]", "", raw.upper())
     headers = (bool(re.search(r"INCOMETAX", compact)) or "आयकर" in raw) and \
         (bool(_PAN_RIGHT_HEADER.search(compact)) or "सरकार" in raw)
-    if headers and not _PAN_DATE.search(raw):
-        return "the date of birth is not in the image: the card may be cut or unclear -- upload the whole card"
-    return None
+    if not headers or _PAN_DATE.search(raw):
+        return None
+    if image_size:
+        height = sorted(t.y1 - t.y0 for t in toks)[len(toks) // 2] or 1.0
+        bottom = (float(image_size[1]) - max(t.y1 for t in toks)) / height
+        if bottom >= _PAN_EDGE_MARGIN:
+            return None                 # a margin below the text: the card is whole, the date only unread
+    return "the date of birth is not in the image: the card may be cut or unclear -- upload the whole card"
+
+
+def _pan_photo_missing(image, text: str) -> bool | None:
+    """True: a PAN that must carry its holder's photograph shows none; None: not judged (no image, switched off, a
+    non-individual PAN, a minor's card, or the detector could not run). documents.yaml PAN photo_required."""
+    from app.agents.signature import config as _sig_config
+    from app.agents.verification.rules import _rules_section
+
+    entry = ((_rules_section().get("documents", {}) or {}).get("PAN") or {})
+    if image is None or not entry.get("photo_required"):
+        return None
+    if _sig_config.card_not_judged(text) and not re.search(r"e-?PAN|e-Permanent", text or "", re.I):
+        return None                                   # a company / firm / trust PAN: no photograph by design
+    under = entry.get("photo_exempt_under_age")
+    if under:
+        from datetime import date
+
+        for d, m, y in re.findall(r"\b(\d{2})/(\d{2})/(\d{4})\b", text or ""):
+            try:
+                born = date(int(y), int(m), int(d))
+            except ValueError:
+                continue
+            today = date.today()
+            if today.year - born.year - ((today.month, today.day) < (born.month, born.day)) < int(under):
+                return None
+    from app.agents.document_agent.face_presence import face_present
+
+    found = face_present(image)
+    return None if found is None else not found
 
 
 def _gate_pan(result: "QuickVerification", text: str,
-              tokens=None, image_size=None) -> "QuickVerification":
+              tokens=None, image_size=None, image=None) -> "QuickVerification":
     """Apply the identity gate to a PAN verdict. Only ever downgrades."""
     if result.document_class is not DocumentClass.PAN:
         return result
 
     incomplete = pan_card_incomplete(tokens, image_size) if tokens and image_size else None
-    partial = None if incomplete else _pan_values_missing(tokens)
+    partial = None if incomplete else _pan_values_missing(tokens, image_size)
     result.checks.append(QuickCheck(name="pan_card_complete", passed=incomplete is None and partial is None,
                                     detail=incomplete or partial or "whole card in the image"))
     if incomplete or partial:
@@ -1046,6 +1176,17 @@ def _gate_pan(result: "QuickVerification", text: str,
         result.status = "FAIL"
     elif partial and _VERDICT_RANK.get("REVIEW", 0) > _VERDICT_RANK.get(result.status, 0):
         result.status = "REVIEW"        # a person (or a retake) decides; a genuine but unclear card is never FAILED here
+
+    missing_photo = _pan_photo_missing(image, text)
+    if missing_photo is not None:
+        result.checks.append(QuickCheck(name="photo_present", passed=not missing_photo,
+                                        detail="no photograph found on the card" if missing_photo
+                                        else "the holder's photograph is on the card"))
+        if missing_photo:
+            if "PAN_PHOTO_MISSING" not in result.reason_codes:
+                result.reason_codes.append("PAN_PHOTO_MISSING")
+            if _VERDICT_RANK.get("REVIEW", 0) > _VERDICT_RANK.get(result.status, 0):
+                result.status = "REVIEW"      # manual review (owner 2026-12-15), never a reject on this alone
 
     outcome, code, anchors, characters = pan_identity(text)
     result.checks.append(QuickCheck(
@@ -1089,7 +1230,7 @@ def quick_verify_from_tokens(
         tokens, image=image, requested_class=requested_class,
         classification=classification)
     text = " ".join(str(getattr(t, "text", "") or "") for t in (tokens or []))
-    return _gate_pan(result, text, tokens or [], getattr(image, "size", None))
+    return _gate_pan(result, text, tokens or [], getattr(image, "size", None), image)
 
 
 def _verdict_from_text(
@@ -1665,7 +1806,7 @@ def _quick_verify_from_tokens(
         # ---------------------------------------------------------------
         # Final status
         # ---------------------------------------------------------------
-        _apply_signature_policy(image, tokens, checks, reasons)
+        _apply_signature_policy(image, tokens, checks, reasons, document_class=detected)
         by_name = {
             check.name: check
             for check in checks
@@ -2252,7 +2393,7 @@ def quick_verify(
     # ---------------------------------------------------------------
     # Final verdict
     # ---------------------------------------------------------------
-    _apply_signature_policy(image, tokens, checks, reasons)
+    _apply_signature_policy(image, tokens, checks, reasons, document_class=detected)
     confidence = round(
         sum(
             1

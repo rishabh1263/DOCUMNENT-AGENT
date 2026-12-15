@@ -51,6 +51,7 @@ PAN_SPEC = {
     "name": (V.validate_name, True),
     "father_name": (V.validate_name, False),
     # a minor's PAN is valid data: plausibility only, no adult age floor (validate_dob_any_age)
+    # REQUIRED (owner's PAN element table 2026-12-15: DOB mandatory; missing -> manual review, not a reject)
     "date_of_birth": (V.validate_dob_any_age, True),
 }
 
@@ -480,6 +481,11 @@ def extract_from_tokens(
     for token in tokens:
         repaired = repair_date_text(token.text)
         field_tokens.append(token if repaired == token.text else token.model_copy(update={"text": repaired}))
+    # A CAMERA STAMP ("17-06-2026 17:22" over the place name) is the camera's, not the card's: with the name hidden
+    # the place name under the stamp was read as the holder's name and PASSED (negative test 2026-12-15)
+    from app.agents.verification.basic import _card_tokens
+
+    field_tokens = _card_tokens(field_tokens)
     raw = extractor(field_tokens)
     if doc_type is DocumentType.PASSPORT and (raw.get("page") or (None,))[0] == "ADDRESS":
         spec = PASSPORT_ADDRESS_SPEC                 # the passport's address page: its own fields
@@ -626,6 +632,14 @@ def extract_from_tokens(
             validator,
             field_name=name,
         )
+
+    # A NAME THAT IS ONLY CAPTION WORDS ("AME" of "Name", "DATE" of "Date of Birth") is what was left beside a hidden
+    # or erased value: not read (negative test 2026-12-15 -- documents.yaml caption_words)
+    from app.agents.verification.rules import caption_like
+
+    for name in NAME_FIELDS & set(fields):
+        if fields[name].value is not None and caption_like(doc_type.value, fields[name].value):
+            fields[name] = ExtractedField(status=FieldStatus.MISSING)
 
     validation_ms = (
         time.perf_counter() - t0

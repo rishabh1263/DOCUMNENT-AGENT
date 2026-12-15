@@ -140,6 +140,20 @@ def _required_fields(document_class: str) -> list[str]:
     return [str(f) for f in (entry.get("required_fields") or [])]
 
 
+def caption_like(document_class: str, value: Any) -> bool:
+    """A name value that is only the card's own caption words -- or 3+ letter pieces of them ("AME" of "NAME") --
+    left where the real value was hidden (documents.yaml `caption_words`). False when none are configured."""
+    import re as _re
+
+    entry = ((_rules_section().get("documents", {}) or {}).get(str(document_class or "").upper()) or {})
+    vocab = [str(w).upper() for w in entry.get("caption_words") or []]
+    words = [w for w in _re.split(r"[^A-Z]+", str(value or "").upper()) if w]
+    long_words = [w for w in words if len(w) >= 3]          # 1-2 letter crumbs say nothing either way
+    if not vocab or not long_words:
+        return False
+    return all(any(w in c for c in vocab) for w in long_words)
+
+
 def captioned_but_blank(document_class: str, tokens: list, fields: dict) -> list[str]:
     """Fields whose CAPTION is printed on the card while no value was read for it (documents.yaml
     `required_when_captioned`): a father's / guardian's / relation name erased from under its caption. [] when the
@@ -155,11 +169,15 @@ def captioned_but_blank(document_class: str, tokens: list, fields: dict) -> list
         return _re.sub(r"[^A-Z0-9\u0900-\u097F]", "", str(text or "").upper())
 
     texts = [key(getattr(t, "text", t)) for t in tokens]
+    floor = float(entry.get("min_value_confidence") or 0.0)
     out = []
     for name, captions in wanted.items():
         field = (fields or {}).get(name)
         value = getattr(field, "value", field)
-        if value not in (None, "", []):
+        conf = getattr(field, "ocr_confidence", None)
+        # a value read below the floor under a printed caption is noise left where the value was erased
+        # (negative test 2026-12-15: "ADE TR" 0.61, "MSGOANEG" 0.57 under an erased father's name PASSED)
+        if value not in (None, "", []) and not (conf is not None and float(conf) < floor):
             continue
         caps = [key(c) for c in captions or [] if len(key(c)) >= 5]
         if any(c in t for c in caps for t in texts):
@@ -292,15 +310,18 @@ def _check_pan(fields: dict[str, Any]) -> list[tuple[str, str, str]]:
     name = str(fields.get("name") or "").strip().upper()
     if number and name and len(number) >= 5 and _rule_on("PAN", "name_initial"):
         initial = number[4]
-        words = [w for w in re.split(r"\s+", name) if w]
+        words = [w for w in re.split(r"[^A-Z]+", name) if w]
         # Card name order varies, so a match on ANY word's initial is
-        # accepted; only a complete absence is worth reporting.
-        if words and not any(w[0] == initial for w in words):
+        # accepted; only a complete absence is worth reporting. The father's
+        # name counts too: a married woman's PAN keeps the surname she was
+        # issued it under, which her father's name carries (2026-12-15).
+        family = [w for w in re.split(r"[^A-Z]+", str(fields.get("father_name") or "").upper()) if w]
+        if words and not any(w[0] == initial for w in words + family):
             findings.append((
                 _severity("PAN", "name_initial", "advisory"),
                 "PAN_NAME_INITIAL_MISMATCH",
                 f"The PAN's fifth character ({initial}) matches no initial in "
-                f"the printed name.",
+                f"the printed name or the father's name.",
             ))
 
     # ---- CONSISTENCY, NOT AUTHENTICITY ---------------------------------

@@ -76,6 +76,12 @@ def card_not_judged(text: str) -> bool:
     return bool(found and found.group(1) in types)
 
 
+def card_signature_required() -> set[str]:
+    """ID card classes that must carry the holder's signature (documents.yaml signature.card_signature_required):
+    none read on such a card goes to manual review (owner 2026-12-15)."""
+    return {str(c).upper() for c in _section().get("card_signature_required") or []}
+
+
 def enabled() -> bool:
     """The master switch. Off means no signature work happens at all."""
     return _flag("enabled", "SIGNATURE_ENABLED")

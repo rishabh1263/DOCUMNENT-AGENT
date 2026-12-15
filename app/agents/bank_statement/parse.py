@@ -357,7 +357,7 @@ def detect_account_holder(text: str) -> str | None:
 
     # NO CAPTION ANYWHERE. Some statements print the holder in the
     # address block with nothing but an honorific in front of it --
-    # "MS PRIYANKA ROHAN MORE" on one HDFC layout, between the branch
+    # "MS SUNITA RAMESH VERMA" on one HDFC layout, between the branch
     # address and the city. That is still the statement saying this
     # line is a person, which is the one thing the unlabelled Kotak
     # case lacks, so it is read as a last resort.
