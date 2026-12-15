@@ -1,0 +1,123 @@
+# Driving Licence: every Indian state / UT, the number formats each era issued, and the captions printed on the
+# card. Read by app/agents/document_agent/fields/dl.py (validation, position-aware repair, caption search) and by
+# classify.py (DL markers). Public format knowledge only; no card data. All 2-letter codes are QUOTED (YAML 1.1
+# reads bare yes/no/on/off as booleans).
+
+# ---------------------------------------------------------------------------------------------------------------
+# States and union territories (28 + 8 = 36). `code` is what a licence number starts with today; `old_codes` are
+# earlier codes still printed on valid cards (OR -> OD 2011, UA -> UK 2007, DN merged into DD 2020, AP on Telangana
+# cards issued before 2014, TS -> TG 2024). `pin_zone` is the first digit of every PIN in that state (India Post).
+# `names` are how the issuer line spells the state ("Issued by Government of Bihar", "Issued by Telangana State").
+# ---------------------------------------------------------------------------------------------------------------
+states:
+  - {code: "AP", name: "Andhra Pradesh",    pin_zone: "5", names: ["ANDHRA PRADESH"]}
+  - {code: "AR", name: "Arunachal Pradesh", pin_zone: "7", names: ["ARUNACHAL PRADESH"]}
+  - {code: "AS", name: "Assam",             pin_zone: "7", names: ["ASSAM"]}
+  - {code: "BR", name: "Bihar",             pin_zone: "8", names: ["BIHAR"]}
+  - {code: "CG", name: "Chhattisgarh",      pin_zone: "4", names: ["CHHATTISGARH", "CHATTISGARH"]}
+  - {code: "GA", name: "Goa",               pin_zone: "4", names: ["GOA"]}
+  - {code: "GJ", name: "Gujarat",           pin_zone: "3", names: ["GUJARAT"]}
+  - {code: "HR", name: "Haryana",           pin_zone: "1", names: ["HARYANA"]}
+  - {code: "HP", name: "Himachal Pradesh",  pin_zone: "1", names: ["HIMACHAL PRADESH"]}
+  - {code: "JH", name: "Jharkhand",         pin_zone: "8", names: ["JHARKHAND"]}
+  - {code: "KA", name: "Karnataka",         pin_zone: "5", names: ["KARNATAKA"]}
+  - {code: "KL", name: "Kerala",            pin_zone: "6", names: ["KERALA"]}
+  - {code: "MP", name: "Madhya Pradesh",    pin_zone: "4", names: ["MADHYA PRADESH"]}
+  - {code: "MH", name: "Maharashtra",       pin_zone: "4", names: ["MAHARASHTRA"]}
+  - {code: "MN", name: "Manipur",           pin_zone: "7", names: ["MANIPUR"]}
+  - {code: "ML", name: "Meghalaya",         pin_zone: "7", names: ["MEGHALAYA"]}
+  - {code: "MZ", name: "Mizoram",           pin_zone: "7", names: ["MIZORAM"]}
+  - {code: "NL", name: "Nagaland",          pin_zone: "7", names: ["NAGALAND"]}
+  - {code: "OD", name: "Odisha",            pin_zone: "7", names: ["ODISHA", "ORISSA"], old_codes: ["OR"]}
+  - {code: "PB", name: "Punjab",            pin_zone: "1", names: ["PUNJAB"]}
+  - {code: "RJ", name: "Rajasthan",         pin_zone: "3", names: ["RAJASTHAN"]}
+  - {code: "SK", name: "Sikkim",            pin_zone: "7", names: ["SIKKIM"]}
+  - {code: "TN", name: "Tamil Nadu",        pin_zone: "6", names: ["TAMIL NADU", "TAMILNADU"]}
+  - {code: "TS", name: "Telangana",         pin_zone: "5", names: ["TELANGANA"], old_codes: ["TG", "AP"]}
+  - {code: "TR", name: "Tripura",           pin_zone: "7", names: ["TRIPURA"]}
+  - {code: "UP", name: "Uttar Pradesh",     pin_zone: "2", names: ["UTTAR PRADESH"]}
+  - {code: "UK", name: "Uttarakhand",       pin_zone: "2", names: ["UTTARAKHAND", "UTTARANCHAL"], old_codes: ["UA"]}
+  - {code: "WB", name: "West Bengal",       pin_zone: "7", names: ["WEST BENGAL"]}
+  # union territories
+  - {code: "AN", name: "Andaman and Nicobar Islands", pin_zone: "7", names: ["ANDAMAN"]}
+  - {code: "CH", name: "Chandigarh",        pin_zone: "1", names: ["CHANDIGARH"]}
+  - {code: "DD", name: "Dadra and Nagar Haveli and Daman and Diu", pin_zone: "3", names: ["DAMAN", "DADRA"], old_codes: ["DN"]}
+  - {code: "DL", name: "Delhi",             pin_zone: "1", names: ["DELHI"]}
+  - {code: "JK", name: "Jammu and Kashmir", pin_zone: "1", names: ["JAMMU", "KASHMIR"]}
+  - {code: "LA", name: "Ladakh",            pin_zone: "1", names: ["LADAKH"]}
+  - {code: "LD", name: "Lakshadweep",       pin_zone: "6", names: ["LAKSHADWEEP"]}
+  - {code: "PY", name: "Puducherry",        pin_zone: "6", names: ["PUDUCHERRY", "PONDICHERRY"]}
+
+# ---------------------------------------------------------------------------------------------------------------
+# Licence number formats, tried on the number with spaces / hyphens removed. `canonical` is how it is returned:
+#   compact  -> every separator removed (the Sarathi national form, "MH1220090012345")
+#   slashed  -> separators kept as "/" (an office-coded legacy number, "39712/NLG/1997")
+# Validation: the state must be in the table above (or an old code), the RTO is never 00, a 4-digit year is
+# between min_year and this year. Repair is POSITION-AWARE: letters only in the state code, digits only where the
+# format has digits, and only when the repaired number then validates. Never a blind character swap.
+# ---------------------------------------------------------------------------------------------------------------
+number_formats:
+  - name: national            # Sarathi (2010+, every state): SS RR YYYY NNNNNNN, 15 characters
+    regex: '^(?P<state>[A-Z]{2})(?P<rto>\d{2})(?P<year>\d{4})(?P<serial>\d{7})$'
+    canonical: compact
+  - name: national_slashed    # pre-Sarathi state print of the same parts: "MH-12/2009/0012345", "DL-04-2011-0012345"
+    regex: '^(?P<state>[A-Z]{2})[-/ ]?(?P<rto>\d{2})[-/ ](?P<year>\d{4})[-/ ](?P<serial>\d{7})$'
+    canonical: compact
+  - name: state_serial        # older state series with letters / short serials in the tail (KA, TN, DL old cards)
+    regex: '^(?P<state>[A-Z]{2})(?P<rto>\d{2})(?P<serial>[0-9A-Z]{9,13})$'
+    canonical: compact
+  - name: legacy_office       # serial / RTO office code / year: "39712/NLG/1997" (AP, TS, older states)
+    regex: '^(?P<serial>\d{1,7})/(?P<office>[A-Z]{1,4})/(?P<year>\d{4})$'
+    canonical: slashed
+min_year: 1950
+
+# ---------------------------------------------------------------------------------------------------------------
+# Captions. Compared on the compacted text (A-Z0-9 only, so "S/D/W of" -> SDWOF). Hindi captions are matched on the
+# raw text. A caption may be read with its first letters cut off by the frame or a finger ("e of Birth:",
+# "dress:"): `truncated_min` is how many trailing letters must remain for a cut caption to count, and only
+# captions at least `truncated_from` letters long are tried that way, ending in ":" on the card.
+# ---------------------------------------------------------------------------------------------------------------
+captions:
+  dl_number: ["DLNO", "LICENCENO", "LICENSENO", "DLNUMBER", "LICENCENUMBER", "LICENSENUMBER"]
+  name: ["NAME", "HOLDERSNAME", "NAMEOFHOLDER"]
+  guardian: ["SDWOF", "SDW", "SWDOF", "SWD", "DSWOF", "WDSOF", "SONOF", "DAUGHTEROF", "WIFEOF", "FATHER",
+             "SONDAUGHTERWIFEOF", "SONWIFEDAUGHTEROF", "FATHERSNAME", "HUSBANDSNAME", "RELATIONNAME"]
+  # the short relation caption, matched only as a WHOLE token: "S/o" read mirrored as "o/S" on an upright
+  # Karnataka Form-7 card (2026-11-27)
+  guardian_short: ["OS", "OW"]
+  dob: ["DOB", "DATEOFBIRTH", "BIRTHDATE", "DOR"]
+  doi: ["DOI", "DATEOFISSUE", "ISSUEDATE", "ISSUEDON"]
+  doi_exclude: ["CDOI", "FIRSTISSUE", "DATEOFFIRSTISSUE", "ORIGINALISSUE"]
+  valid_generic: ["VALIDTILL", "VALIDUPTO", "VALIDTO", "EXPIRY", "DATEOFEXPIRY", "VALIDITY", "VALIDUNTIL"]
+  # the two classes a Sarathi card prints side by side; a marker after the caption or the date says which
+  valid_nt: ["VALIDITYNT", "VALIDTILLNT", "NONTRANSPORT", "NTVALIDITY"]
+  valid_tr: ["VALIDITYTR", "VALIDTILLTR", "VALIDITYT", "TRANSPORTVALIDITY"]
+  address: ["ADDRESS", "ADD", "PERMANENTADDRESS", "PRESENTADDRESS", "PERMADDRESS"]
+  hindi:
+    name: ["नाम"]
+    guardian: ["पिता", "पति", "पुत्र", "पुत्री", "पत्नी"]
+    dob: ["जन्म तिथि", "जन्मतिथि", "जन्म दिनांक"]
+    doi: ["जारी करने की तिथि", "जारी दिनांक", "जारी"]
+    valid_generic: ["वैधता", "वैध"]
+    address: ["पता"]
+truncated_from: 7
+truncated_min: 5
+
+# Which validity becomes valid_till when a card prints both: the non-transport class first (what a private
+# licence holder drives), then a single unmarked expiry, then the transport class.
+valid_till_preference: [nt, generic, tr]
+# markers printed after a validity date on the old Karnataka / Tamil Nadu cards: "21/04/2035(NT)"
+validity_markers: {nt: ["(NT)", "NT"], tr: ["(TR)", "(T)", "TR"]}
+
+# Date sanity on one card: birth < issue <= today; expiry at most max_validity_years after issue (an expiry before
+# the issue date is legal: a duplicate or TR renewal printed after the NT class lapsed). The youngest legal holder is 16 (gearless
+# two-wheeler up to 50 cc, Motor Vehicles Act s.4); a birth date implying a younger holder at issue is a misread.
+min_age_at_issue: 16
+max_validity_years: 41
+
+# Issuer / layout words that make a card a licence even without the "Driving Licence" masthead (old Karnataka
+# Form-7 cards print none): weights added to the classifier's DL score.
+classify_markers:
+  - ["VALIDTHROUGHOUTINDIA", 0.20]
+  - ["LICENCINGAUTHORITY", 0.20]
+  - ["LICENSINGAUTHORITY", 0.20]

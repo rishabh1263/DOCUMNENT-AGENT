@@ -1,0 +1,15 @@
+# A SMALL CARD IN A BIG PHOTO (2026-11-27, real licences photographed on a desk / through a phone): the whole photo
+# is shrunk to the OCR size, so a card covering a tenth of it is read at a few hundred pixels -- every field can
+# still "read" (the first pass looks complete, so no retry runs) with letters dropped from names and address lines
+# lost. When the text the first pass USED (the evidence of its fields) spans less than `max_area_share` of the
+# frame, that block plus `margin` (share of the block's own size, each side) is cut from the ORIGINAL upload and
+# read ONCE more. Read by app/agents/document_agent/pipeline.py (_small_card_box). Normal cards fill the frame
+# and never pay for it. File absent or enabled: false -> off (the PAN API package copies pipeline.py without it).
+enabled: true
+max_area_share: 0.2
+margin: 0.5
+# the upload must be at least this many times wider than the image the first pass read (real pixels, no upscaling)
+min_gain: 1.5
+# 2026-12-03 timing: skip the re-read when every required field is already VALID and read at this OCR confidence
+# or above (the re-read could only re-confirm it). 0 = always re-read.
+skip_when_confident: 0.9

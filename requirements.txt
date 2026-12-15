@@ -1,0 +1,24 @@
+# API
+fastapi>=0.115,<1
+uvicorn[standard]>=0.34,<1
+python-multipart>=0.0.20,<1
+pydantic>=2.9,<3
+python-dotenv>=1.0.1,<2
+PyYAML>=6.0.2,<7
+PyJWT>=2.10,<3
+cryptography>=44,<47
+# OCR and documents
+rapidocr-onnxruntime==1.4.4
+onnxruntime>=1.19,<2
+opencv-python-headless>=4.8,<6
+numpy>=1.26,<3
+pillow>=10,<14
+pytesseract>=0.3.13,<0.4
+pdfplumber>=0.11,<0.12
+pypdf>=4,<7
+pymupdf>=1.24,<2
+pypdfium2>=4.30,<6
+pdf2image>=1.17,<2
+# tests
+httpx>=0.28,<1
+pytest>=8,<10

@@ -1,0 +1,60 @@
+# Name re-spacing (app/agents/document_agent/pipeline.py: _reconcile_spacing).
+#
+# Tesseract sometimes splits ONE printed word at a tight letter pair ("RAMCHANDRA" -> "RAMCHA NDRA"). A word that
+# starts with two consonants is believed only when that pair is a normal romanised onset; any other break is
+# dropped and the letters stay joined. Letters are never changed. Vowels for this check: A E I O U.
+# Add a pair here (not in code) when a real name needs it.
+allowed_consonant_onsets:
+  - BH
+  - BL
+  - BR
+  - BY
+  - DW
+  - DY
+  - FL
+  - FR
+  - GL
+  - GW
+  - HR
+  - HY
+  - KL
+  - KW
+  - LY
+  - MR
+  - MY
+  - PL
+  - RY
+  - SL
+  - SV
+  - TW
+  - CH
+  - CL
+  - DH
+  - DR
+  - GH
+  - GN
+  - GR
+  - GY
+  - JH
+  - KH
+  - KR
+  - KS
+  - KY
+  - NY
+  - PH
+  - PR
+  - PY
+  - SH
+  - SK
+  - SM
+  - SN
+  - SP
+  - SR
+  - ST
+  - SW
+  - SY
+  - TH
+  - TR
+  - TY
+  - VR
+  - VY
