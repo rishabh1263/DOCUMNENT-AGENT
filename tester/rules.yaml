@@ -27,6 +27,10 @@ documents:
     optional: [given_names, nationality, issuing_country, sex, mrz_verified, mrz_valid]
     formats:
       passport_number: '^[A-Z][0-9]{7}$'
+  BANK_STATEMENT:
+    label: Bank statement
+    required: [account_number_masked, closing_balance]
+    optional: [account_holder_name, period_start, period_end]
 date_formats: ['^\d{2}[/-]\d{2}[/-]\d{4}$', '^\d{4}-\d{2}-\d{2}$']
 date_fields: [date_of_birth, date_of_issue, valid_till, date_of_expiry]
 
@@ -69,6 +73,18 @@ reasons:
   PAN_HOLDER_TYPE_INCONSISTENT: {meaning: "PAN number's 4th letter does not match the holder type (person / company)", whose: either, fix: "Check the PAN number read; if it matches the card, the card may be invalid."}
   PAN_NAME_FATHER_IDENTICAL: {meaning: "Name and father's name came out the same", whose: system, fix: "Field extraction mixed the two lines: needs a fix for this layout."}
   PAN_NAME_INITIAL_MISMATCH: {meaning: "PAN number's 5th letter does not match the surname initial", whose: either, fix: "Check the name / number read; if both are right the card may be invalid."}
+  BANK_STATEMENT_NO_TRANSACTIONS: {meaning: "No transaction rows could be read", whose: either, fix: "Open the Text & detection tab: if the rows are in the text, the table reader needs a fix for this layout."}
+  BANK_STATEMENT_STRUCTURE_UNCLEAR: {meaning: "Opening / closing balance not both read", whose: either, fix: "Check the text for the balances; if printed, the balance reader needs a fix."}
+  BANK_STATEMENT_PARSE_INCOMPLETE: {meaning: "Some pages had no readable text", whose: either, fix: "Check which pages show 'not read' in Text & detection."}
+  BANK_STATEMENT_AMOUNTS_MISSING: {meaning: "Some rows have no readable amount", whose: either, fix: "Look for those rows in the text; if the amount is there, column mapping needs a fix."}
+  BANK_STATEMENT_ROWS_NOT_READ: {meaning: "The statement's own numbering shows rows were not read", whose: system, fix: "Row reader dropped rows: share this file with the developer."}
+  BANK_STATEMENT_RECONCILIATION_FAILED: {meaning: "Transactions do not add up to the balance shown", whose: either, fix: "If the text shows all rows, debit / credit columns were misread; else the statement itself is inconsistent."}
+  BANK_STATEMENT_RECONCILIATION_INCONCLUSIVE: {meaning: "Totals could not be confirmed against the balance", whose: either, fix: "Common on scans: OCR may have misread a figure. Compare the text with the document."}
+  VERIFICATION_TIMEOUT: {meaning: "Statement too long to read within the time allowed", whose: system, fix: "Service limit, not a document problem: raise the time budget or send fewer pages."}
+  DOCUMENT_REQUIRES_OCR: {meaning: "Scanned statement not read in this call (this API has no queue)", whose: system, fix: "Send a digital PDF or a shorter scan."}
+  REQUIRES_OCR: {meaning: "Scanned statement not read in this call (this API has no queue)", whose: system, fix: "Send a digital PDF, or use the bank-statement ingest route which reads scans."}
+  FINANCIAL_REVIEW_REASON: {meaning: "Detail from the financial check (see the message)", whose: either, fix: "Read the message in the report; it says what the statement reader could not confirm."}
+  DOCUMENT_QUEUED_FOR_PROCESSING: {meaning: "Statement too long to read in one call (this API has no queue)", whose: system, fix: "Send a shorter statement."}
 
 # the checks the API returns (PASS / FAIL), in plain words
 checks:

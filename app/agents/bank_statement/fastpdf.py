@@ -82,6 +82,17 @@ def page_texts(path: str) -> list[str] | None:
         return None
 
 
+def page_blocks(path: str) -> list[list[dict]]:
+    """Text blocks per page: [{"bbox": [x0, y0, x1, y1], "text": ...}]. Empty list when PyMuPDF cannot read it."""
+    try:
+        with _fitz().open(path) as doc:
+            return [[{"bbox": [round(v, 1) for v in b[:4]], "text": b[4]}
+                     for b in page.get_text("blocks") if b[6] == 0] for page in doc]
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("PyMuPDF block extraction failed: %s", exc)
+        return []
+
+
 class _Page:
     def __init__(self, page: Any, path: str, index: int):
         self._page, self._path, self._index = page, path, index
@@ -137,4 +148,4 @@ def open_pdf(path: str):
     return pdfplumber.open(path)
 
 
-__all__ = ["available", "engine", "open_pdf", "page_texts"]
+__all__ = ["available", "engine", "open_pdf", "page_blocks", "page_texts"]

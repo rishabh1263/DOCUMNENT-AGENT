@@ -1365,7 +1365,7 @@ def _extract_bank_statement(path: str) -> BankStatementResult:
         return BankStatementResult(
             status=ExtractionStatus.FAILED,
             source_kind=SourceKind.SCANNED,
-            errors=[f"Could not open PDF: {type(exc).__name__}: {exc}"],
+            errors=[f"Could not open PDF ({type(exc).__name__})."],
             processing_ms=round((time.perf_counter() - started) * 1000, 2),
         )
 

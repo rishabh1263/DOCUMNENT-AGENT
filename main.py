@@ -16,6 +16,7 @@ load_dotenv()
 
 from fastapi import FastAPI  # noqa: E402
 
+from app.api.routes.bank_statement_ingest_api import router as bank_ingest_router  # noqa: E402
 from app.api.routes.document_agent_api import router as document_agent_router  # noqa: E402
 from app.security.auth import validate_auth_mode  # noqa: E402
 
@@ -28,6 +29,7 @@ app = FastAPI(
                 "Sale Deed documents in one call.",
 )
 app.include_router(document_agent_router, prefix="/api/v1")
+app.include_router(bank_ingest_router, prefix="/api/v1")
 
 
 @app.get("/health", tags=["Health"])

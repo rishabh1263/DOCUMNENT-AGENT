@@ -42,6 +42,7 @@ class Row:
     result: str = ""
     detected: str = ""
     seconds: float = 0.0
+    pages: int = 0
     fields: dict = field(default_factory=dict)
     missing: list = field(default_factory=list)
     format_problems: list = field(default_factory=list)
@@ -53,6 +54,19 @@ class Row:
     expected_result: str = ""
     mismatches: list = field(default_factory=list)
     error: str = ""
+
+
+def page_count(path: Path) -> int:
+    """Pages in a PDF; 1 for an image; 0 when unreadable."""
+    if path.suffix.lower() != ".pdf":
+        return 1
+    try:
+        import pymupdf
+
+        with pymupdf.open(path) as doc:
+            return doc.page_count
+    except Exception:  # noqa: BLE001
+        return 0
 
 
 # ---------------------------------------------------------------------------------------------------- calling ------
@@ -209,7 +223,7 @@ def run(files: list[Path], slot: str, url: str = DEFAULT_URL, token: str = "", e
     out: list[Row | None] = [None] * len(files)
 
     def one(i: int, p: Path) -> None:
-        row = Row(file=p.name, slot=slot, path=str(p))
+        row = Row(file=p.name, slot=slot, path=str(p), pages=page_count(p))
         row.http, body, row.seconds, row.error = call_api(p, slot, url, token)
         judge(row, body, cfg, expected.get(p.name.lower()) if expected else None)
         out[i] = row
@@ -277,15 +291,15 @@ def write_excel(rows: list[Row], path: Path, *, slot: str, url: str, folder: str
     ws.column_dimensions["B"].width = 60
 
     rs = wb.create_sheet("Results")
-    cols = ["#", "File", "Verdict", "API result", "Document detected", "Time (s)", "Fields read", "What is right",
+    cols = ["#", "File", "Verdict", "API result", "Document detected", "Pages", "Time (s)", "Fields read", "What is right",
             "What is wrong", "Whose problem", "Fix needed", "Expected result"]
-    widths = [5, 30, 18, 12, 18, 9, 42, 34, 50, 16, 55, 14]
+    widths = [5, 30, 18, 12, 18, 7, 9, 42, 34, 50, 16, 55, 14]
     for j, (c, w) in enumerate(zip(cols, widths), 1):
         cell = rs.cell(1, j, c)
         cell.font, cell.fill = bold, head_fill
         rs.column_dimensions[get_column_letter(j)].width = w
     for i, r in enumerate(rows, 2):
-        vals = [i - 1, r.file, r.verdict, r.result, r.detected, round(r.seconds, 1),
+        vals = [i - 1, r.file, r.verdict, r.result, r.detected, r.pages, round(r.seconds, 1),
                 "\n".join(f"{k}: {v}" for k, v in r.fields.items()), "\n".join(r.right),
                 "\n".join(r.wrong) or "-", r.whose or "-", "\n".join(dict.fromkeys(r.fixes)) or "-",
                 r.expected_result or "-"]

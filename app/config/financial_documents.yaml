@@ -18,6 +18,39 @@ page_routing:
   # an image narrower or lower than this (points) is a logo / signature, not a page image
   min_image_side_pt: 72
 
+# Image preprocessing of scanned pages / photos before OCR (app/agents/bank_statement/preprocess_pages.py, Phase 2)
+preprocessing:
+  enabled: true
+  # pages preprocessed per document; the rest are reported NOT_REQUIRED with a warning
+  max_pages: 20
+  render_dpi: 200
+  # rotation (90 / 180 / 270) is applied only when the detector is at least this confident (Tesseract OSD scale)
+  osd_min_confidence: 1.5
+  # a tilt smaller than this is left alone; larger than skew_max_deg is a page in the wrong orientation, not a tilt
+  skew_min_deg: 0.5
+  skew_max_deg: 15
+  # larger images are downscaled to this long side before processing (memory)
+  max_side_px: 3000
+  # enhancement: "auto" = only when the quality check finds the matching defect; true = always; false = never
+  denoise: auto
+  contrast: auto
+  sharpen: auto
+  # destroys small digits and decimal points on poor scans: off unless you measure that it helps
+  adaptive_threshold: false
+
+# OCR of the pages that have no usable text layer (app/agents/bank_statement/ocr_pages.py, Phase 3).
+# Pages with a text layer are never OCR'd. Env BANK_STATEMENT_OCR_ENGINE overrides `engine`.
+ocr:
+  enabled: true
+  engine: paddleocr            # paddleocr | rapidocr
+  language: en
+  model_dir: ""                # empty = the engine's own model cache (set it to a pre-downloaded folder in production)
+  det_limit_side: 2000         # longest side, in pixels, the text detector sees (PaddleOCR's default shrinks pages too far)
+  timeout_seconds: 60          # per page
+  low_confidence: 0.85         # a page whose average confidence is below this is flagged LOW_CONFIDENCE, never dropped
+  min_text_blocks: 5           # fewer text elements than this: INSUFFICIENT_TEXT
+  blank_ink_fraction: 0.001    # less dark ink than this share of the page: BLANK, OCR skipped
+
 # ITR-V acknowledgement (app/agents/itr/extract.py): its own arithmetic, checked before anything is accepted
 itr:
   # (Total tax, interest and fee payable) - (Taxes paid) must equal (Tax payable / (-) refundable) within this many

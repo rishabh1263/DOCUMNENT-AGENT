@@ -9,6 +9,8 @@ PyJWT>=2.10,<3
 cryptography>=44,<47
 # OCR and documents
 rapidocr-onnxruntime==1.4.4
+paddlepaddle>=3.0,<4          # PaddleOCR engine for bank statements (free, Apache-2.0; large download)
+paddleocr>=3.0,<4
 onnxruntime>=1.19,<2
 opencv-python-headless>=4.8,<6
 numpy>=1.26,<3

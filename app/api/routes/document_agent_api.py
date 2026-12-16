@@ -177,7 +177,7 @@ async def process_document_api(
             detail={
                 "request_id": request_id,
                 "error": "FILE_TOO_LARGE",
-                "message": "Maximum supported file size is 25 MB.",
+                "message": f"Maximum supported file size is {MAX_UPLOAD_BYTES // (1024 * 1024)} MB.",
             },
         )
 

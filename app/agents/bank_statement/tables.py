@@ -20,7 +20,7 @@ from __future__ import annotations
 import re
 from decimal import Decimal
 
-from app.agents.bank_statement.parse import parse_amount, parse_date
+from app.agents.bank_statement.parse import parse_amount, parse_balance, parse_date
 
 # A money cell holds ONLY a number. Narrations contain digits too --
 # "UPI/CR/606004360436" -- and a loose test classified the narration column as
@@ -360,7 +360,7 @@ def split_merged_cells_ordered(
             expanded.append(row)
             placements.append(CELL)
             if balance_col is not None and anchor_lines:
-                bal = parse_amount(anchor_lines[0])
+                bal = parse_balance(anchor_lines[0])
                 if bal is not None:
                     prev_balance = bal
             continue
@@ -385,7 +385,7 @@ def split_merged_cells_ordered(
 
         placement = CELL
         if ordered:
-            balances = [parse_amount(l) for l in anchor_lines]
+            balances = [parse_balance(l) for l in anchor_lines]
 
             def lines_of(col: int | None) -> list[str]:
                 if col is None or col >= len(split_cells):
@@ -524,7 +524,7 @@ def rows_to_transactions(
             # Folding such a row into the previous narration silently
             # dropped its amount AND its balance. It takes the open row's
             # date, and says so.
-            own_balance = (parse_amount(_cell(row, mapping, "balance"))
+            own_balance = (parse_balance(_cell(row, mapping, "balance"))
                            if "balance" in mapping else None)
             own_movement = (parse_amount(_cell(row, mapping, "debit")) is not None
                             or parse_amount(_cell(row, mapping, "credit")) is not None)
@@ -532,6 +532,11 @@ def rows_to_transactions(
             # (2026-12-14: a statement cut at its printed lines kept it as a 69,291.02 debit).
             if (open_row is not None and own_balance is not None and open_row.get("balance") == own_balance
                     and _TOTALS_LINE.search(_cell(row, mapping, "narration"))):
+                continue
+            # A dateless row that repeats the open row's balance yet claims a movement cannot be a transaction (the balance
+            # would have changed): it is a summary block ("Debit Count 48"). Left in, it added 48.00 to the debits.
+            if (open_row is not None and own_balance is not None and open_row.get("balance") == own_balance
+                    and any(v for v in (parse_amount(_cell(row, mapping, "debit")), parse_amount(_cell(row, mapping, "credit"))))):
                 continue
             if open_row is not None and own_balance is not None and own_movement:
                 parsed = open_row["date"]
@@ -550,7 +555,7 @@ def rows_to_transactions(
 
         debit = parse_amount(_cell(row, mapping, "debit"))
         credit = parse_amount(_cell(row, mapping, "credit"))
-        balance = parse_amount(_cell(row, mapping, "balance"))
+        balance = parse_balance(_cell(row, mapping, "balance"))
 
         # A real transaction is a debit OR a credit, never both. Reconstructing
         # a borderless table by zipping each column's lines by position can

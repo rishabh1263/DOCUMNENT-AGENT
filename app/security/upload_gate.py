@@ -108,6 +108,16 @@ def check(content: bytes, filename: str, *, limit: int | None = None, identity: 
                        f"The file's content is not a {suffix.lstrip('.').upper()} file.")
     if suffix == ".pdf" and any(action in content for action in _PDF_ACTIONS):
         return Verdict(False, "MALICIOUS_CONTENT", "The PDF asks to launch a program.")
+    if suffix == ".pdf" and content[:1024].find(b"%PDF-") != -1:
+        try:
+            import pymupdf
+
+            with pymupdf.open(stream=content, filetype="pdf") as doc:
+                pages = 1 if doc.needs_pass else doc.page_count   # encrypted: the malware scan reports it
+        except Exception:  # noqa: BLE001
+            return Verdict(False, "CORRUPT_PDF", "The PDF is damaged and cannot be opened.")
+        if pages == 0:
+            return Verdict(False, "EMPTY_PDF", "The PDF has no pages.")
     # THE MALWARE SCAN (malware_scan.py): EICAR, an embedded program, a script or payload hidden in an image, PDF
     # active content, an image bomb, a corrupt image -- and the configured antivirus engine, when there is one.
     finding = malware_scan.scan(content, filename, identity=identity)

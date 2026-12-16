@@ -81,7 +81,9 @@ from app.agents.verification.basic import (
 logger = logging.getLogger(__name__)
 
 
-MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+from app.security.upload_gate import max_bytes as _max_bytes  # noqa: E402
+
+MAX_UPLOAD_BYTES = _max_bytes()      # one env var (MAX_UPLOAD_BYTES) for the gate and the routes; default 25 MB
 
 ALLOWED_SUFFIXES = {
     ".jpg",

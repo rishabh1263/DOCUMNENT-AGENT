@@ -59,20 +59,53 @@ def rasterise(path: str, *, dpi: int = 200, max_pages: int = 2) -> list[Any]:
         return []
 
 
-def orient(image: Any) -> Any:
-    """Upright, by Tesseract OSD -- unchanged when OSD is off, unavailable or unsure."""
+def estimate_rotation(image: Any) -> tuple[int, float]:
+    """(degrees to turn the page clockwise to make it upright, OSD confidence). (0, 0.0) when OSD is off,
+    Tesseract is not installed or there is too little text to judge."""
     if (os.getenv("SCAN_OSD_ENABLED", "true") or "true").lower() != "true":
-        return image
+        return 0, 0.0
     try:
         import pytesseract
 
         osd = pytesseract.image_to_osd(image, output_type=pytesseract.Output.DICT, config="--psm 0")
-        angle = int(osd.get("rotate") or 0)
-        if angle and float(osd.get("orientation_conf") or 0) >= 1.5:
-            return image.rotate(-angle, expand=True, fillcolor="white")
+        return int(osd.get("rotate") or 0), float(osd.get("orientation_conf") or 0)
     except Exception as exc:  # noqa: BLE001 - too little text, or no tesseract: leave it
         logger.debug("OSD skipped: %s", exc)
+        return 0, 0.0
+
+
+def orient(image: Any) -> Any:
+    """Upright, by Tesseract OSD -- unchanged when OSD is off, unavailable or unsure."""
+    angle, confidence = estimate_rotation(image)
+    if angle and confidence >= 1.5:
+        return image.rotate(-angle, expand=True, fillcolor="white")
     return image
+
+
+def estimate_skew(image: Any, max_deg: float = 15.0) -> float:
+    """
+    The tilt of the text lines, in degrees (the angle to rotate by to straighten the page; 0.0 when unsure).
+
+    The angle is the one whose horizontal projection profile is sharpest -- text rows line up -- on a binarised,
+    downscaled copy: a coarse 1-degree sweep over +-max_deg, then a 0.2-degree refinement. A page whose best angle
+    scores no better than 0 degrees (blank, a photo, no text rows) returns 0.0 rather than an arbitrary angle.
+    """
+    import numpy as np
+    from PIL import Image as _Image
+
+    small = image.convert("L")
+    scale = 900 / max(small.size)
+    if scale < 1:
+        small = small.resize((max(1, int(small.width * scale)), max(1, int(small.height * scale))))
+    ink_img = _Image.fromarray((np.asarray(small) < 160).astype(np.uint8) * 255)
+
+    def score(angle: float) -> float:
+        rows = np.asarray(ink_img.rotate(angle, expand=False, fillcolor=0)).sum(axis=1, dtype=np.float64)
+        return float(np.var(rows))
+
+    coarse = max(range(int(-max_deg), int(max_deg) + 1), key=score)
+    best = max((coarse + step / 5 for step in range(-5, 6)), key=score)
+    return float(round(best, 1)) if score(best) > 1.02 * score(0.0) else 0.0
 
 
 def deskew(image: Any) -> Any:
@@ -81,32 +114,14 @@ def deskew(image: Any) -> Any:
 
     MEASURED NEED: a 3-degree tilt drifted tokens across rows, values attached to
     the wrong captions, and the slip read 1/7 fields (the arithmetic check kept it
-    PARTIAL). The angle is the one whose horizontal projection profile is sharpest
-    -- text rows line up -- on a binarised, downscaled copy; only |angle| >= 0.5
-    degrees is corrected (SCAN_DESKEW_ENABLED, default on).
+    PARTIAL). Only |angle| >= 0.5 degrees is corrected (SCAN_DESKEW_ENABLED, default on).
     """
     if (os.getenv("SCAN_DESKEW_ENABLED", "true") or "true").lower() != "true":
         return image
     try:
-        import numpy as np
-
-        small = image.convert("L")
-        scale = 900 / max(small.size)
-        if scale < 1:
-            small = small.resize((int(small.width * scale), int(small.height * scale)))
-        ink = (np.asarray(small) < 160).astype(np.uint8) * 255
-        from PIL import Image as _Image
-
-        ink_img = _Image.fromarray(ink)
-        best_angle, best_score = 0.0, -1.0
-        for tenth in range(-50, 51, 2):
-            angle = tenth / 10
-            rows = np.asarray(ink_img.rotate(angle, expand=False, fillcolor=0)).sum(axis=1, dtype=np.float64)
-            score = float(np.var(rows))
-            if score > best_score:
-                best_angle, best_score = angle, score
-        if abs(best_angle) >= 0.5:
-            return image.rotate(best_angle, expand=True, fillcolor="white")
+        angle = estimate_skew(image)
+        if abs(angle) >= 0.5:
+            return image.rotate(angle, expand=True, fillcolor="white")
     except Exception as exc:  # noqa: BLE001 - leave the page as it is
         logger.debug("Deskew skipped: %s", exc)
     return image

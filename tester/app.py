@@ -61,7 +61,7 @@ def render_card(r) -> None:
         head[0].markdown(f"#### {_ICON.get(v, '•')} {r.file}")
         head[1].badge(r.verdict, color=_VERDICT_COLOR.get(v, "gray"))
         head[2].badge(f"API: {r.result or '-'}", color=_RESULT_COLOR.get(r.result, "gray"))
-        head[3].markdown(f"⏱ **{r.seconds:.1f}s**")
+        head[3].markdown(f"📄 **{r.pages}p** ⏱ **{r.seconds:.1f}s**")
         left, right = st.columns([1, 2.4])
         with left:
             _preview(r.path)
@@ -90,6 +90,64 @@ def render_card(r) -> None:
                     f"🛠 **Fix needed** ({r.whose or 'check'}):\n\n" + "\n".join(f"- {f}" for f in fixes))
             elif v == "OK":
                 st.success("No fix needed.")
+
+@st.cache_data(show_spinner="Reading the document (OCR on scanned pages can take a while)...")
+def _inspect(path: str, mtime: float):
+    """Runs inspect_doc in the API's own Python (it imports the API's OCR code, which this UI's venv lacks)."""
+    import json
+    import subprocess
+    import sys
+    from types import SimpleNamespace as NS
+
+    api_python = Path(__file__).resolve().parent.parent / ".venv" / "Scripts" / "python.exe"
+    py = str(api_python if api_python.is_file() else sys.executable)
+    proc = subprocess.run([py, str(Path(__file__).with_name("inspect_doc.py")), path], capture_output=True,
+                          text=True, timeout=900)
+    try:
+        data = json.loads(proc.stdout.strip().splitlines()[-1])
+    except (IndexError, ValueError):
+        return NS(error=f"inspector failed ({py}): {(proc.stderr or proc.stdout)[-400:]}", pages=[], scores=[],
+                  winner="", score=0, threshold=0)
+    data["pages"] = [NS(**p) for p in data["pages"]]
+    return NS(**data)
+
+
+def render_text_page(rows) -> None:
+    """Every page's text top to bottom, and why the document got the type it got."""
+    pick = st.selectbox("Document", rows, format_func=lambda r: f"{r.file}   [{r.verdict.split(' ')[0]} / API: {r.result}] · {r.pages}p")
+    if pick is None:
+        return
+    p = Path(pick.path)
+    info = _inspect(pick.path, p.stat().st_mtime if p.exists() else 0.0)
+    if info.error:
+        st.error(f"Could not read the document locally: {info.error}")
+        return
+
+    st.subheader("Why this type was detected")
+    st.markdown(f"**API said:** `{pick.detected or '-'}` &nbsp;&nbsp; **Local re-score of the first 2 pages:** "
+                f"`{info.winner}` (score {info.score}, needs ≥ {info.threshold})")
+    if pick.detected and info.winner != pick.detected:
+        st.warning("The local score differs from the API's answer (the API may have used other pages, a PDF text "
+                   "layer, or the requested slot). Compare the table below with the text.")
+    for row in info.scores[:4]:
+        with st.expander(f"{row['class']}: {row['score']}  ({len(row['hits'])} caption(s) matched)",
+                         expanded=row["class"] == (pick.detected or info.winner)):
+            if row["hits"]:
+                st.dataframe(row["hits"], hide_index=True, width="stretch")
+            else:
+                st.caption("No caption of this class found in the text.")
+
+    st.subheader("Extracted text, page by page")
+    st.caption(f"{len(info.pages)} page(s). 'text layer' = read from the PDF itself; 'OCR' = read from the picture.")
+    for pg in info.pages:
+        with st.expander(f"Page {pg.number} — {pg.source} — {len(pg.text)} characters", expanded=len(info.pages) <= 3):
+            if pg.note:
+                st.caption(pg.note)
+            st.code(pg.text or "(no text)", language=None, wrap_lines=True)
+    st.download_button("⬇ Download all text", "\n\n".join(f"===== Page {pg.number} ({pg.source}) =====\n{pg.text}"
+                                                           for pg in info.pages),
+                       file_name=f"{p.stem}_text.txt", key=f"txt_{pick.file}")
+
 
 labels = {k: v.get("label", k) for k, v in (tester.rules().get("documents") or {}).items()}
 c1, c2 = st.columns([1, 2])
@@ -135,7 +193,7 @@ if st.button("▶ Run test", type="primary", disabled=not files, key="run"):
 
     def progress(done: int, total: int, row: tester.Row) -> None:
         bar.progress(done / total, text=f"{done}/{total}: {row.file} -> {row.result} ({row.seconds:.1f}s)")
-        seen.append({"File": row.file, "Verdict": row.verdict, "API result": row.result, "Time (s)": round(row.seconds, 1)})
+        seen.append({"File": row.file, "Verdict": row.verdict, "API result": row.result, "Pages": row.pages, "Time (s)": round(row.seconds, 1)})
         live.dataframe(seen, width="stretch", hide_index=True)
 
     rows = tester.run(files, slot, url, token, expected, workers, progress)
@@ -163,7 +221,9 @@ if "report" in st.session_state:
     st.download_button("⬇ Download Excel report", out.read_bytes(), file_name=out.name,
                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", key="dl_top")
 
-    cards, table = st.tabs(["📄 Per file", "📋 Table"])
+    cards, text_tab, table = st.tabs(["📄 Per file", "🔎 Text & detection", "📋 Table"])
+    with text_tab:
+        render_text_page(rows)
     with cards:
         f1, f2 = st.columns([2, 3])
         show = f1.multiselect("Show", ["PROBLEM", "CHECK", "OK"], default=["PROBLEM", "CHECK", "OK"])
@@ -177,7 +237,7 @@ if "report" in st.session_state:
         for r in picked:
             render_card(r)
     with table:
-        st.dataframe([{"File": r.file, "Verdict": r.verdict, "API result": r.result, "Detected": r.detected,
+        st.dataframe([{"File": r.file, "Verdict": r.verdict, "API result": r.result, "Detected": r.detected, "Pages": r.pages,
                        "Time (s)": round(r.seconds, 1),
                        "Fields read": ", ".join(f"{k}: {v}" for k, v in r.fields.items()),
                        "What is wrong": " | ".join(r.wrong) or "-", "Whose problem": r.whose or "-",

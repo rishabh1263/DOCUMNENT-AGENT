@@ -41,6 +41,8 @@ _DATE_PATTERNS = (
     # every date on the page failed to parse -- not one transaction opened,
     # from a statement that had 90+ genuine rows.
     "%d %b %y",
+    # Equitas / several PSU banks: "15-MAR-25".
+    "%d-%b-%y", "%d/%b/%y",
 )
 
 _DATE_RE = re.compile(
@@ -64,6 +66,8 @@ _AMOUNT_RE = re.compile(
 )
 
 _ACCOUNT_RE = re.compile(r"\b(\d{9,18})\b")
+_LABELLED_ACCOUNT_RE = re.compile(r"(?<![A-Za-z])(?:account|a/c|acct)\s*(?:no|number|num)?\.?\s*[:\-.#]*\s*(\d{9,18})\b", re.I)
+_NOT_ACCOUNT_RE = re.compile(r"MICR|CIF|CRN|CUST|UCIC|PAN|MOBILE|PHONE|PIN\b|IFSC|GSTIN?", re.I)
 
 # A stricter pattern for scanning free NARRATION text, where _AMOUNT_RE's bare
 # \d+ fallback is dangerous: a UPI reference or UTR number sitting in the same
@@ -129,6 +133,14 @@ def parse_date(text: str) -> date | None:
     return None
 
 
+def parse_balance(text: str) -> Decimal | None:
+    """A balance, which (unlike a movement) can be negative: "-23,821.16" on an overdrawn account is not +23,821.16."""
+    value = parse_amount(text)
+    if value and re.match(r"\s*(?:-\s*(?:₹|Rs\.?|INR)?\s*\d|\(\s*\d)", str(text)):
+        return -value
+    return value
+
+
 def parse_amount(text: str) -> Decimal | None:
     """Parse an amount, tolerating currency marks and Indian digit grouping."""
     if not text:
@@ -192,9 +204,17 @@ def mask_account(text: str) -> str | None:
     The full number is never emitted: the caller only needs enough to confirm
     the statement belongs to the applicant.
     """
-    for match in _ACCOUNT_RE.finditer(text or ""):
+    text = text or ""
+    # A number printed after an "Account No" label wins over the first long number in the text (which on many
+    # statements is the MICR, CIF or customer ID).
+    labelled = _LABELLED_ACCOUNT_RE.search(text)
+    if labelled:
+        digits = labelled.group(1)
+        return "X" * (len(digits) - 4) + digits[-4:]
+    for match in _ACCOUNT_RE.finditer(text):
         digits = match.group(1)
-        if 9 <= len(digits) <= 18:
+        before = text[max(0, match.start() - 25):match.start()]
+        if 9 <= len(digits) <= 18 and not _NOT_ACCOUNT_RE.search(before):
             return "X" * (len(digits) - 4) + digits[-4:]
     return None
 
