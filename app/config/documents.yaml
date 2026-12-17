@@ -140,13 +140,16 @@ verification:
           # refers to. The check is sound; the name field is not read
           # reliably enough to refuse a customer's document on it.
           # Set `review` or `fail` to act on it instead.
-          # 2026-12-15: REVIEW, now that the father's name counts too (real corpus: 0 of 31 genuine PANs mismatch
-          # name + father; 1 of 31 mismatched the name alone -- a married woman). A hidden name read as "PANAOA"
-          # passed as advisory.
-          name_initial: review
+          # 2026-12-15: tried REVIEW (father's name counted too) -- it sent the genuine black-and-white card above
+          # (samples/real_batch/pan_bw2.jpg, surname not read) to review again. Kept ADVISORY.
+          name_initial: advisory
 
       DRIVING_LICENCE:
         required_fields: [dl_number, name, date_of_birth]
+        # 2026-12-16 hard test: half licences were SUCCESS. A cut card (text into an edge, few labels) -> REJECTED;
+        # validity + address both missing -> REVIEW (DL_CARD_INCOMPLETE). No holder photograph -> REVIEW.
+        card_complete_check: true
+        photo_required: true
         required_when_captioned:
           guardian_name: ["SDWOF", "SWDOF", "DSWOF", "WDSOF", "SONDAUGHTERWIFEOF", "SONOF", "DAUGHTEROF", "WIFEOF"]
         checks:

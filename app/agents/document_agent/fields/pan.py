@@ -257,8 +257,75 @@ def _between_header_and_overlay(candidates: list[OCRToken], tokens: list[OCRToke
     return candidates
 
 
+_EPAN_MARK = re.compile(r"DIGITALLYSIGNED|ELECTRONICALLYISSUED|EPANISAVALID|SIGNATURENOTVERIFIED|EPANINCOME")
+
+
+def _epan_fields(tokens: list[OCRToken]) -> dict[str, tuple] | None:
+    """An e-PAN's values in their printed order (PAN, then name / father's name / date of birth / gender, one under
+    the other, left-aligned). None when this is not an e-PAN or the block is not found as such."""
+    text = re.sub(r"[^A-Z0-9]", "", " ".join(t.text for t in tokens).upper())
+    if not (_EPAN_MARK.search(text) and "INCOMETAX" in text):
+        return None
+    if find_label(tokens, _NAME_LABELS, exclude=_FATHER_LABELS) is not None:
+        return None          # an e-PAN whose captions ARE text (the newer letter): the labelled card reader reads it
+    pan, pan_tok = _extract_pan_number(tokens)
+    if pan_tok is None:
+        return None
+    below = sorted((t for t in tokens if t.y0 > pan_tok.y0 + 0.5 * (pan_tok.y1 - pan_tok.y0)), key=lambda t: (t.y0, t.x0))
+    if not below:
+        return None
+    column, x = [], below[0].x0
+    for t in below:                                   # the left-aligned value column, top down, until it ends
+        if abs(t.x0 - x) > max(40.0, 3 * (t.y1 - t.y0)):
+            break
+        column.append(t)
+    names = [t for t in column if looks_like_name(t) and not _CARD_DATE_RE.search(t.text)]
+    dates = [t for t in column if _CARD_DATE_RE.search(t.text)]
+    if not names or not dates:
+        return None
+    dob_tok = dates[0]
+    dob, _ = _extract_dob([dob_tok])
+    out = {"pan_number": (pan, pan_tok), "date_of_birth": (dob, dob_tok if dob else None),
+           "name": (normalize_name(names[0].text), names[0]),
+           "father_name": (normalize_name(names[1].text), names[1]) if len(names) > 1 and names[1].y0 < dob_tok.y0
+           else (None, None)}
+    return out
+
+
+_CARD_DATE_RE = re.compile(r"\b\d{2}[/.\-]\d{2}[/.\-](?:19|20)\d{2}\b")
+
+
+_BACK_MARKERS = ("IFTHISCARDISLOST", "LOSTCARDISFOUND", "PLEASEINFORM", "PANSERVICESUNIT", "PROTEAN", "NSDL",
+                 "UTIITSL", "INCOMETAXPANSERVICES")
+
+
+def _front_side(tokens: list[OCRToken]) -> list[OCRToken]:
+    """THE FRONT ONLY when the card's BACK is printed beside it (2026-12-16, an ET's PAN PDF: front and back side by
+    side -- the back's address "Senapati Bapat Marg, Lower Parel" sat on the "Father's Name" caption's line and was read
+    as the father). The back is the text, right of the front's GOVT. OF INDIA header, that carries the back's own
+    wording; tokens starting right of the front's right edge are dropped. Anything unclear: all tokens, as before."""
+    def key(t):
+        return re.sub(r"[^A-Z]", "", t.text.upper())
+
+    heads = [t for t in tokens if ("GOVTOF" in key(t) or "OFINDIA" in key(t) or "OFINDLA" in key(t))
+             and not any(m in key(t) for m in _BACK_MARKERS)]          # "Protean eGov Technologies" is the back's
+    if not heads:
+        return tokens
+    right = max(t.x1 for t in heads)
+    back = [t for t in tokens if t.x0 > right and any(m in key(t) for m in _BACK_MARKERS)]
+    if not back:
+        return tokens
+    edge = min(t.x0 for t in back) - 4
+    front = [t for t in tokens if t.x0 < edge]
+    return front if len(front) >= 4 else tokens
+
+
 def extract_pan_fields(tokens: list[OCRToken]) -> dict[str, tuple]:
     """Returns {field: (value, evidence_token)}."""
+    epan = _epan_fields(tokens)
+    if epan is not None:
+        return epan
+    tokens = _front_side(tokens)
     out: dict[str, tuple] = {}
 
     pan, pan_tok = _extract_pan_number(tokens)

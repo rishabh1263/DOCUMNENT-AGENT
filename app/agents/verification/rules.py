@@ -316,7 +316,10 @@ def _check_pan(fields: dict[str, Any]) -> list[tuple[str, str, str]]:
         # name counts too: a married woman's PAN keeps the surname she was
         # issued it under, which her father's name carries (2026-12-15).
         family = [w for w in re.split(r"[^A-Z]+", str(fields.get("father_name") or "").upper()) if w]
-        if words and not any(w[0] == initial for w in words + family):
+        # A NAME READ AS ONE WORD ("KARANVYAS", 2026-12-15): the surname starts inside it -- a long merged word
+        # counts when it holds the letter at all (junk such as "PANAOA" for a hidden name still fails).
+        merged = [w for w in words + family if len(w) >= 9]
+        if words and not any(w[0] == initial for w in words + family) and not any(initial in w[1:] for w in merged):
             findings.append((
                 _severity("PAN", "name_initial", "advisory"),
                 "PAN_NAME_INITIAL_MISMATCH",
