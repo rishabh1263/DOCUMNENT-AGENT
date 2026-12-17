@@ -1,8 +1,9 @@
 """Keep test results in one place that is updated, never duplicated.
 
     results/<Document type>/passed/<file>          copies of documents that passed
-                           /failed/<file>          copies of documents that failed
-                           /<Document type>.xlsx   sheet "Passed" (fields read) and sheet "Failed" (what went wrong)
+                           /review/<file>          copies of documents the API sent to manual review
+                           /failed/<file>          copies of documents that were rejected or errored
+                           /<Document type>.xlsx   sheets "Passed" (fields read), "Review" and "Failed" (what went wrong)
 
 A file is identified by its name. Testing it again replaces its copy and its Excel row, and removes it from wherever it
 was before (another status or another document type), so it appears exactly once.
@@ -14,7 +15,7 @@ import shutil
 from datetime import datetime
 from pathlib import Path
 
-PASSED, FAILED = "passed", "failed"
+PASSED, REVIEW, FAILED = "passed", "review", "failed"
 UNKNOWN = "Unknown"
 _UNKNOWN_CODES = {"", "UNKNOWN", "UNRECOGNISED", "UNRECOGNIZED", "OTHER", "NONE"}
 
@@ -42,6 +43,10 @@ def judge(row, labels: dict) -> dict:
     wrong = [w for w in wrong if not w.endswith(": FAILED")] or wrong       # the plain reasons beat "check X: FAILED" lines
     fix = next((f for f in dict.fromkeys(row.fixes) if f and f != "-"), "")
     wanted = labels.get(row.slot) if row.slot and row.slot != "AUTO" else None
+    if row.result == "REVIEW" and not row.error:          # the API asks a person to look: not a failure
+        return {"folder": folder if folder != UNKNOWN or not wanted else type_name(row.slot, labels), "detected": folder,
+                "passed": False, "review": True, "problem": "Needs review",
+                "reason": ("; ".join(wrong[:2]) or "The API sent it to manual review")[:220], "fix": fix[:160]}
     if row.error and 400 <= (row.http or 0) < 500:
         problem, reason = "Unusable file", row.error          # corrupt / password-protected / empty / wrong format
     elif row.error or row.result.startswith("HTTP") or row.result == "FAILED":
@@ -59,7 +64,7 @@ def judge(row, labels: dict) -> dict:
 
 # --------------------------------------------------------------------------------------------------- excel ---------
 def _load(path: Path) -> dict:
-    out = {"Passed": [], "Failed": []}
+    out = {"Passed": [], "Review": [], "Failed": []}
     if not path.is_file():
         return out
     from openpyxl import load_workbook
@@ -80,7 +85,7 @@ def _write(path: Path, data: dict) -> None:
     from openpyxl.utils import get_column_letter
     wb = Workbook()
     wb.remove(wb.active)
-    for name, fill in (("Passed", "C6EFCE"), ("Failed", "FFC7CE")):
+    for name, fill in (("Passed", "C6EFCE"), ("Review", "FFEB9C"), ("Failed", "FFC7CE")):
         rows = data[name]
         ws = wb.create_sheet(name)
         lead = ["File"] if name == "Passed" else ["File", "Problem", "Reason", "Fix"]
@@ -111,14 +116,14 @@ def save(rows: list, root: Path, labels: dict) -> list[dict]:
     for row in rows:
         name, j = row.file, judge(row, labels)
         dest_dir = root / j["folder"]
-        status = PASSED if j["passed"] else FAILED
+        status = PASSED if j["passed"] else REVIEW if j.get("review") else FAILED
         # drop every earlier trace of this file name: files and Excel rows, in every type folder
         for d in [p for p in root.iterdir() if p.is_dir()]:
-            for sub in (PASSED, FAILED):
+            for sub in (PASSED, REVIEW, FAILED):
                 old = d / sub / name
                 if old.is_file() and not (d == dest_dir and sub == status):
                     old.unlink()
-            tables = data.setdefault(d, {"Passed": [], "Failed": []})
+            tables = data.setdefault(d, {"Passed": [], "Review": [], "Failed": []})
             for sheet in tables:
                 keep = [r for r in tables[sheet] if str(r.get("File", "")).lower() != name.lower()]
                 if len(keep) != len(tables[sheet]):
@@ -127,11 +132,11 @@ def save(rows: list, root: Path, labels: dict) -> list[dict]:
         src = Path(row.path)
         if src.is_file():
             shutil.copy2(src, dest_dir / status / name)
-        tables = data.setdefault(dest_dir, {"Passed": [], "Failed": []})
+        tables = data.setdefault(dest_dir, {"Passed": [], "Review": [], "Failed": []})
         if j["passed"]:
             tables["Passed"].append({"File": name, **{k.replace("_", " ").title(): v for k, v in row.fields.items()}, "Checked on": now})
         else:
-            tables["Failed"].append({"File": name, "Problem": j["problem"], "Reason": j["reason"], "Fix": j["fix"],
+            tables["Review" if j.get("review") else "Failed"].append({"File": name, "Problem": j["problem"], "Reason": j["reason"], "Fix": j["fix"],
                                      "Detected as": j["detected"], "Checked on": now})
         changed.add(dest_dir)
         shown.append({"File": name, "Saved to": f"{j['folder']}/{status}", "Problem": j.get("problem", ""), "Detected as": j.get("detected", j["folder"]), "Reason": j.get("reason", "")})

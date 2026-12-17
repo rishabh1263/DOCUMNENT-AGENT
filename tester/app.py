@@ -159,11 +159,11 @@ if "report" in st.session_state:
     m[2].metric("Problem (API fix)", prob)
     m[3].metric("Check the file", chk)
     m[4].metric("Avg time (s)", round(sum(r.seconds for r in rows) / n, 1))
-    st.success(f"Saved to {out}  (one folder per document type, each with passed / failed and its Excel)")
+    st.success(f"Saved to {out}  (one folder per document type, each with passed / review / failed and its Excel)")
     counts = {}
     for s in saved:
         folder, status = s["Saved to"].split("/")
-        counts.setdefault(folder, {"Folder": folder, "passed": 0, "failed": 0})[status] += 1
+        counts.setdefault(folder, {"Folder": folder, "passed": 0, "review": 0, "failed": 0})[status] += 1
     st.dataframe(list(counts.values()), width="stretch", hide_index=True)
     st.dataframe(saved, width="stretch", hide_index=True)
 

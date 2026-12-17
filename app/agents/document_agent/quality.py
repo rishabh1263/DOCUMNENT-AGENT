@@ -473,7 +473,13 @@ def _glare(grey: np.ndarray, limits: dict[str, Any]) -> tuple[float, Finding | N
         return 0.0, None
 
     # stats[0] is the background component.
-    largest = int(stats[1:, cv2.CC_STAT_AREA].max())
+    # A white region spanning the whole frame (pale card background, white margin) is paper, not a reflection.
+    h, w = scaled.shape[:2]
+    rest = stats[1:]
+    patch = ~((rest[:, cv2.CC_STAT_WIDTH] >= 0.95 * w) & (rest[:, cv2.CC_STAT_HEIGHT] >= 0.95 * h))
+    if not patch.any():
+        return 0.0, None
+    largest = int(rest[patch, cv2.CC_STAT_AREA].max())
     fraction = largest / float(scaled.size)
 
     if fraction > limits["glare_severe"]:
