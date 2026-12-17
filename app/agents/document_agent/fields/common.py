@@ -352,6 +352,11 @@ def _caption_fragment(text: str) -> bool:
     return len(key) >= 3 and any(c.startswith(key) for c in _CAPTION_STARTS)
 
 
+def _all_caps(text: str) -> bool:
+    letters = [ch for ch in str(text or "") if ch.isalpha() and ch.isascii()]
+    return len(letters) >= 3 and all(ch.isupper() for ch in letters)
+
+
 def complete_value(tokens: list[OCRToken], value: OCRToken, predicate) -> OCRToken:
     """
     A VALUE THE DETECTOR SPLIT, put back together (2026-11-27 audit).
@@ -383,6 +388,10 @@ def complete_value(tokens: list[OCRToken], value: OCRToken, predicate) -> OCRTok
             and (t.x0 - current.x1) <= height * 2.0
             and not is_label_token(t.text) and not is_card_caption(t.text)
             and predicate(t)
+            # HANDWRITING IS NOT PART OF A PRINTED VALUE (2026-12-16, a PAN photocopy: the signature beside the
+            # father's line read "Xyzabwna" and was joined into "RAMESH KUMAR GUPTA XYZABWNA"): a value printed in
+            # CAPITALS takes no lower-case word as its rest
+            and not (_all_caps(value.text) and any(ch.islower() for ch in t.text))
         ]
         if not nxt:
             break

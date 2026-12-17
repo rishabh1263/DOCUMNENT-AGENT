@@ -187,6 +187,8 @@ _CLASS_TO_FINANCIAL_TYPE: dict[DocumentClass, FinancialDocumentType] = {
 }
 
 _FINANCIAL_CLASSES = set(_CLASS_TO_FINANCIAL_TYPE)
+#: ID cards: page 1 of such a PDF is often a phone photo -> auto-oriented like one (2026-12-16)
+_ID_CARD_CLASSES = frozenset({"PAN", "DRIVING_LICENCE", "VOTER_ID", "PASSPORT", "AADHAAR"})
 
 # Classes this service recognises but deliberately never extracts.
 #
@@ -1627,6 +1629,35 @@ def _identity_response(
             ocr_confidence=ocr_confidence, classification_confidence=classification_confidence,
             errors=extra_errors, timings=timings, quality_report=quality_report)
 
+    if verification.status == "REVIEW" and recognition_result is not None:
+        # A REVIEW (photo / part of the card not found) MUST NOT HIDE A FAIL THE FIELDS PROVE (2026-12-16 hard test: an
+        # expired licence with no photograph found was REVIEW, its DOCUMENT_EXPIRED never reported): the field rules
+        # run on what was read, and a FAIL there rejects the document with both reasons.
+        try:
+            from app.agents.verification import rules as _rules
+
+            _fields = (_serialise_extraction(recognition_result) or {}).get("fields") or {}
+            _ruled, _codes, _detail = _rules.apply(
+                document_class=_type_value(document_class), status="PASS", fields=_fields, reason_codes=[])
+        except Exception:  # noqa: BLE001 - the REVIEW stands
+            _ruled, _codes, _detail = "PASS", [], {}
+        if _ruled == "FAIL":
+            verification.status = "FAIL"
+            for _code in _codes:
+                if _code not in verification.reason_codes:
+                    verification.reason_codes.append(_code)
+            extra_errors = list(extra_errors or []) + [
+                {"code": f["code"], "message": f["detail"]} for f in (_detail.get("findings") or [])]
+    if recognition_result is not None:
+        # ONE DOCUMENT PER SLOT, ALSO ON THE REVIEW PATH (2026-12-16: a PAN + Aadhaar A4 scan went to REVIEW for the
+        # signature -- the multiple-documents check ran only for a PASS): another document's own identifier on the
+        # page rejects it, whatever else is in review
+        if verification.status == "REVIEW" and _multiple_documents(recognition_result):
+            verification.status = _multiple_documents_verdict("REVIEW")
+            if MULTIPLE_DOCUMENTS_IN_IMAGE not in verification.reason_codes:
+                verification.reason_codes.append(MULTIPLE_DOCUMENTS_IN_IMAGE)
+            extra_errors = list(extra_errors or []) + [{"code": MULTIPLE_DOCUMENTS_IN_IMAGE, "message": "More than "
+                                                        "one document is in the photo; upload a photo of one document."}]
     if verification.status != "PASS" or recognition_result is None:
         return _envelope(
             request_id=request_id,
@@ -2196,7 +2227,7 @@ def _capture_and_review(*, verdict: str, quality_report: Any, result: Any) -> di
 # Public workflow
 # ---------------------------------------------------------------------------
 
-async def process_document(
+async def _process_document_once(
     *,
     file_bytes: bytes,
     filename: str,
@@ -2469,10 +2500,13 @@ def _process_image(
     # A SCANNED / PHOTOCOPIED SHEET uploaded as an image (portrait, mostly paper): read the card(s) on it, not
     # the blank paper around them -- downscaling the whole sheet to the OCR size left a card a third of its
     # pixels. preprocess.locate_content returns None (whole image, as before) unless it is sure.
+    located = False
     if image.height > image.width:
         box = preprocess.locate_content(image)
         if box is not None:
             image = image.crop(box)
+            located = True
+
 
     # A PHOTO IN A FINANCIAL SLOT (ITR / salary slip / bank statement), 2026-12-14: one plain pass to learn the
     # type. The identity escalation retried a dense ITR page that can never "satisfy" an identity card -- a whole
@@ -2570,6 +2604,7 @@ def _process_image(
             image=recognition.image,
             requested_class=requested_class,
             classification=classification,
+            photo_image=getattr(recognition, "source", None),
         )
         if verification_enabled_for(document_class)
         else None
@@ -2966,6 +3001,44 @@ def _process_pdf(
                         escalate=(number == 1),
                         rotate=False,
                     )
+                    # A PHOTO SAVED AS A PDF (2026-12-16 hard test: a sideways licence photo as a PDF was read
+                    # sideways and REJECTED, the same photo as a JPEG passed): when page 1 of an ID card is not read
+                    # complete as rendered, it is read once more turned upright like a photo, and the complete /
+                    # fuller read is kept. Statements and other pages stay as rendered.
+                    if number == 1 and str(requested_class or "").strip().upper() in _ID_CARD_CLASSES:
+                        plain_complete = (recognition is not None and recognition.result is not None
+                                          and pipeline._is_complete(recognition.result))
+                        page_turned = False
+                        try:
+                            from app.agents.document_agent import orient as _orient
+                            from app.agents.document_agent.ocr import get_engine as _get_engine
+
+                            page_turned = bool(_orient.upright(page_image, _get_engine())[1].turned)
+                        except Exception:  # noqa: BLE001 - no orientation evidence: as rendered
+                            page_turned = False
+                        if page_turned or not plain_complete:
+                            turned = _recognise(page_image, force_type=carried_type, escalate=True, rotate=True)
+                            def _is_requested(rec) -> bool:
+                                try:
+                                    cls, _conf = classify_document_class(_compact_text(rec.tokens))
+                                    return str(getattr(cls, "value", cls)).upper() == \
+                                        str(requested_class or "").strip().upper()
+                                except Exception:  # noqa: BLE001
+                                    return False
+
+                            # COMPLETE AND RECOGNISED as the document asked for (2026-12-16: a tiny sideways scan's
+                            # upright read filled the fields yet its words were not recognised as a licence)
+                            plain_complete = plain_complete and _is_requested(recognition)
+                            turned_complete = (turned is not None and turned.result is not None and bool(turned.tokens)
+                                               and pipeline._is_complete(turned.result) and _is_requested(turned))
+                            # the upright read wins when it is complete (a sideways read can look complete with its
+                            # dates misread), or when the plain read is not and the upright one read more
+                            if (turned_complete and not plain_complete) or (turned_complete and page_turned) or (
+                                    not plain_complete and not turned_complete and turned is not None and turned.result
+                                                   is not None and (recognition is None or recognition.result is None
+                                                                    or len(turned.result.fields or {})
+                                                                    > len(recognition.result.fields or {}))):
+                                recognition = turned
 
                 if recognition is None or not recognition.tokens:
                     continue
@@ -3022,6 +3095,14 @@ def _process_pdf(
                 # may carry the header this one lacked.
                 if _document_resolved(operation, recognition.result) and not (
                         carried_type is not None and _scan_every_page()):
+                    break
+
+                # AN ID-CARD SLOT WHOSE MULTI-PAGE PDF DOES NOT START WITH AN ID CARD (2026-12-15: a 27-page stamp
+                # paper in the PAN slot read 4 pages with full recovery, 45-55 s, to answer "not a PAN"). A card
+                # PDF is one or two pages; page 1 that is no identity card in a longer PDF is the wrong upload --
+                # stop there. The answer (another document / not the requested card) is the same, in seconds.
+                if (number == 1 and total_pages > 2 and carried_type is None
+                        and str(requested_class or "").strip().upper() in {c.value for c in _IDENTITY_CLASSES}):
                     break
 
         finally:
@@ -3103,6 +3184,7 @@ def _process_pdf(
                 image=primary.image,
                 requested_class=requested_class,
                 classification=(document_class, classification_confidence),
+                photo_image=getattr(primary, "source", None),
             )
             if verification_enabled_for(document_class)
             else None
@@ -3167,3 +3249,112 @@ __all__ = [
     "MAX_UPLOAD_BYTES",
     "ALLOWED_SUFFIXES",
 ]
+
+
+#: why a PDF's first answer is final: another document on the page / the wrong document (an image read cannot fix it)
+_PDF_RETRY_NEVER = {"MULTIPLE_DOCUMENTS_IN_IMAGE", "DOCUMENT_TYPE_MISMATCH", "DOC_TYPE_MISMATCH", "DOC_CLASS_MISMATCH"}
+
+
+def _pdf_page_one_png(file_bytes: bytes) -> bytes | None:
+    """Page 1 of a PDF as a PNG (300 dpi, at most 2400 px on its long side), or None."""
+    try:
+        import io
+
+        import pypdfium2 as pdfium
+
+        with _pdf_lock_for_retry():
+            doc = pdfium.PdfDocument(file_bytes)
+            try:
+                page = doc[0]
+                w, h = page.get_size()
+                scale = min(300 / 72, 2400 / max(w, h)) if max(w, h) else 300 / 72
+                image = page.render(scale=scale).to_pil().convert("RGB")
+            finally:
+                doc.close()
+        buf = io.BytesIO()
+        image.save(buf, "PNG")
+        return buf.getvalue()
+    except Exception:  # noqa: BLE001 - no second read
+        logger.debug("pdf page 1 could not be rendered for the image read", exc_info=True)
+        return None
+
+
+def _pdf_lock_for_retry():
+    import contextlib
+    import threading
+
+    global _PDF_RETRY_LOCK
+    try:
+        return _PDF_RETRY_LOCK
+    except NameError:
+        _PDF_RETRY_LOCK = threading.Lock()
+        return _PDF_RETRY_LOCK
+
+
+async def process_document(
+    *,
+    file_bytes: bytes,
+    filename: str,
+    operation: str = "VERIFY",
+    requested_class: str | None = None,
+    request_id: str,
+    include_detail: bool = True,
+    include_signals: bool = True,
+) -> dict[str, Any]:
+    """The Document Agent workflow (_process_document_once), plus ONE second read for an ID-card PDF that did not come
+    out SUCCESS: its page 1 as an image through the photo path; the image read is kept only when it is SUCCESS."""
+    out = await _process_document_once(
+        file_bytes=file_bytes, filename=filename, operation=operation, requested_class=requested_class,
+        request_id=request_id, include_detail=include_detail, include_signals=include_signals)
+    try:
+        wanted = str(requested_class or "").strip().upper()
+        codes = set((out.get("verification") or {}).get("reason_codes") or [])
+        if (file_bytes[:5] == b"%PDF-" and wanted in _ID_CARD_CLASSES and out.get("status") != "SUCCESS"
+                and not (codes & _PDF_RETRY_NEVER)
+                and os.getenv("DOCUMENT_PDF_IMAGE_RETRY", "true").strip().lower() not in {"0", "false", "no", "off"}):
+            png = _pdf_page_one_png(file_bytes)
+            if png is not None:
+                again = await _process_document_once(
+                    file_bytes=png, filename=(Path(filename or "page").stem + ".png"), operation=operation,
+                    requested_class=requested_class, request_id=request_id, include_detail=include_detail,
+                    include_signals=include_signals)
+                if again.get("status") == "SUCCESS":
+                    logger.info("document pdf read again as an image: %s -> SUCCESS request_id=%s",
+                                out.get("status"), request_id)
+                    again.setdefault("processing", {})["pdf_read_as_image"] = True
+                    return again
+    except Exception:  # noqa: BLE001 - the first answer stands
+        logger.debug("pdf image retry failed", exc_info=True)
+    try:
+        # A SMALL CARD IN A BIG PHOTO (2026-12-17, card_locate.py): a photo whose first read is not SUCCESS is read
+        # once more with the card found by the text detector and cut out of the FULL-RESOLUTION photo (shrunk whole,
+        # a card at a fifth of the width was unreadable). Kept only when it is SUCCESS -- a card that passes today is
+        # never read differently. Not for a page with several documents or the wrong document.
+        wanted = str(requested_class or "").strip().upper()
+        codes = set((out.get("verification") or {}).get("reason_codes") or [])
+        if (file_bytes[:5] != b"%PDF-" and wanted in _ID_CARD_CLASSES and out.get("status") != "SUCCESS"
+                and not (codes & _PDF_RETRY_NEVER)):
+            import io
+
+            from PIL import Image, ImageOps
+
+            from app.agents.document_agent import card_locate
+            from app.agents.document_agent.ocr import get_engine as _get_engine
+
+            picture = ImageOps.exif_transpose(Image.open(io.BytesIO(file_bytes))).convert("RGB")
+            box = card_locate.locate(picture, _get_engine()) if max(picture.size) >= 1600 else None
+            if box is not None:
+                buf = io.BytesIO()
+                picture.crop(box).save(buf, "PNG")
+                again = await _process_document_once(
+                    file_bytes=buf.getvalue(), filename=(Path(filename or "photo").stem + ".png"), operation=operation,
+                    requested_class=requested_class, request_id=request_id, include_detail=include_detail,
+                    include_signals=include_signals)
+                if again.get("status") == "SUCCESS":
+                    logger.info("document card located and read again: %s -> SUCCESS request_id=%s",
+                                out.get("status"), request_id)
+                    again.setdefault("processing", {})["card_located"] = True
+                    return again
+    except Exception:  # noqa: BLE001 - the first answer stands
+        logger.debug("card locate retry failed", exc_info=True)
+    return out

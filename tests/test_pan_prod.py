@@ -100,7 +100,9 @@ def test_name_initial_counts_the_fathers_name():
     assert not [f for f in rules._check_pan(married) if f[1] == "PAN_NAME_INITIAL_MISMATCH"]
     junk = {"pan_number": "ABCPS1234F", "name": "PANAOA", "father_name": "MOHAN GUPTA"}
     found = [f for f in rules._check_pan(junk) if f[1] == "PAN_NAME_INITIAL_MISMATCH"]
-    assert found and found[0][0] == "REVIEW"
+    assert found and found[0][0] == "ADVISORY"        # advisory: a genuine B&W card read without its surname
+    merged = {"pan_number": "ABCPV1234K", "name": "KARANVYAS", "father_name": "SURESHKUMAR"}
+    assert not [f for f in rules._check_pan(merged) if f[1] == "PAN_NAME_INITIAL_MISMATCH"]   # one-word read
 
 
 def _result(pan, name):

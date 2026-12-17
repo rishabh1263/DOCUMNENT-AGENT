@@ -277,6 +277,22 @@ _SIGNATURE_CAPTIONS = (
 )
 
 
+def _caption_letters(text) -> str:
+    """The letters of an OCR token, for the signature-caption match -- with "SIGNATURE" added when the token is a
+    near-miss of it (2026-12-15: "Sigature" on a real PAN was not a caption, so the card's signature was never looked
+    at and it went to review). Near-miss: a 7-10 letter stretch at least 80 % like SIGNATURE."""
+    import difflib
+
+    letters = re.sub(r"[^A-Z]", "", str(text or "").upper())
+    if "SIGN" in letters or len(letters) < 7:
+        return letters
+    for size in range(7, 11):
+        for i in range(0, max(1, len(letters) - size + 1)):
+            if difflib.SequenceMatcher(None, letters[i:i + size], "SIGNATURE").ratio() >= 0.8:
+                return letters + "SIGNATURE"
+    return letters
+
+
 _SIGNATURE_EXPECTED = {
     DocumentClass.PAN,
     DocumentClass.DRIVING_LICENCE,
@@ -504,7 +520,21 @@ def _could_not_establish(by_name: dict) -> bool:
             or not _passed(by_name, "signature_not_blank"))
 
 
-_VALUE_LINE = re.compile(r"\d{2}\s*[/-]\s*\d{2}\s*[/-]\s*\d{4}|[A-Z]{5}\s*\d{4}\s*[A-Z]")
+# a date also read WITHOUT its slashes ("05082000" on a small scanned card, 2026-12-16) -- a plausible ddmmyyyy only
+_VALUE_LINE = re.compile(r"\d{2}\s*[/-]\s*\d{2}\s*[/-]\s*\d{4}|[A-Z]{5}\s*\d{4}\s*[A-Z]|\b[0-3]\d[01]\d(?:19|20)\d{2}\b")
+
+
+# ...and the caption misread ("Date of Bith", 2026-12-16)
+_DOB_CAPTION = re.compile(r"B[I1]R?TH|BIRT|DATE\s*OF\s*B|\bDOB\b|D\.O\.B|जन्म")
+_PRINT_WORDS = re.compile(r"BIRTH|BIRT|BIT|DATE|DAT|NAME|NAM|FATHER|SIGN|INCOME|ACCOUNT|NUMBER|CARD|INDIA|PAN")
+
+
+def _printed(token) -> bool:
+    """Card print (kept out of a signature strip): read with confidence, or a value / a caption word."""
+    text = str(getattr(token, "text", "") or "")
+    if float(getattr(token, "confidence", 1.0) or 0.0) >= 0.75:
+        return True
+    return bool(_VALUE_LINE.search(text.upper()) or _PRINT_WORDS.search(re.sub(r"[^A-Z]", "", text.upper())))
 
 
 def _signed_below_values(image, tokens) -> bool:
@@ -520,7 +550,11 @@ def _signed_below_values(image, tokens) -> bool:
         from app.agents.signature import presence
 
         card = _card_tokens([t for t in tokens or [] if (t.x1 - t.x0) > 0 and (t.y1 - t.y0) > 0])
-        values = [t for t in card if _VALUE_LINE.search(str(getattr(t, "text", "")).upper())]
+        # ...or the DATE-OF-BIRTH CAPTION when its value was not read (2026-12-16: a phone-screen PAN whose date was
+        # too blurred to read anchored on the PAN number, two lines higher -- the strip judged was empty, the signature
+        # beside "Date of Birth" was never looked at)
+        values = [t for t in card if _VALUE_LINE.search(str(getattr(t, "text", "")).upper())
+                  or _DOB_CAPTION.search(str(getattr(t, "text", "")).upper())]
         if image is None or not values:
             return False
         anchor = max(values, key=lambda t: t.y1)
@@ -595,7 +629,7 @@ def _apply_signature_policy(image, tokens, checks: list, reasons: list, document
         reasons[:] = [r for r in reasons if r != "SIGNATURE_STRIP_BLANK"]
         checks[:] = [c for c in checks if c.name != "signature_present"]
         return
-    caption = next((t for t in tokens or [] if any(c in re.sub(r"[^A-Z]", "", str(getattr(t, "text", "")).upper())
+    caption = next((t for t in tokens or [] if any(c in _caption_letters(getattr(t, "text", ""))
                                                     for c in _SIGNATURE_CAPTIONS)), None)
     if caption is None:
         return                   # 2026-12-03: no caption found -> nothing was looked at; never judged blank
@@ -902,6 +936,17 @@ def _near(caption: str, compact: str) -> bool:
     return False
 
 
+#: an e-PAN: the Income Tax Department's DIGITAL signature on the document (2026-12-16, real e-PAN PDFs)
+_EPAN_SIGNED = re.compile(r"DIGITALLYSIGNED|ELECTRONICALLYISSUED|EPANISAVALID|SIGNATURENOTVERIFIED|EPANINCOME")
+_PAN_NUMBER = re.compile(r"[A-Z]{5}\d{4}[A-Z]")
+
+
+def is_epan(text: str) -> bool:
+    """An e-PAN document (PDF / print-out): signed digitally by the Income Tax Department, with a PAN on it."""
+    compact = re.sub(r"[^A-Z0-9]", "", (text or "").upper())
+    return bool(_EPAN_SIGNED.search(compact)) and "INCOMETAX" in compact and bool(_PAN_NUMBER.search(compact))
+
+
 def pan_identity(text: str) -> tuple[str, str | None, list[str], int]:
     """
     Whether this text is a PAN CARD, not merely a page with a PAN on it.
@@ -935,6 +980,10 @@ def pan_identity(text: str) -> tuple[str, str | None, list[str], int]:
     if _CARD_DATE.search(upper):
         anchors.append("date_of_birth")
     supporting = [a for a in anchors if a != "issuer"]
+    # AN e-PAN (2026-12-16): its header is a picture and its notes make it longer than a card -- the Income Tax
+    # Department's digital signature + the PAN + a date of birth establish it
+    if is_epan(text) and _CARD_DATE.search(upper):
+        return ESTABLISHED, None, sorted(set(anchors) | {"issuer", "epan_digital_signature"}), characters
 
     if "issuer" in anchors and len(supporting) >= PAN_MIN_SUPPORTING_ANCHORS:
         if card_sized:
@@ -1086,6 +1135,8 @@ def pan_card_incomplete(tokens, image_size) -> str | None:
     if len(toks) < 3 or not image_size:
         return None
     raw = " ".join(str(getattr(t, "text", "") or "") for t in toks)
+    if is_epan(raw):
+        return None                                   # an e-PAN document, not a photo of a card: nothing to be cut
     compact = re.sub(r"[^A-Z]", "", raw.upper())
     left = bool(_PAN_LEFT_HEADER.search(compact)) or "आयकर" in raw
     right = bool(_PAN_RIGHT_HEADER.search(compact)) or "सरकार" in raw
@@ -1169,9 +1220,84 @@ def _pan_photo_missing(image, text: str) -> bool | None:
     return None if found is None else not found
 
 
+#: the labels a WHOLE driving licence front carries (any state's layout): the validity and the address parts
+_DL_VALID = re.compile(r"VALID|VALIDITY|\bNT\b|\bTR\b|TILL|UPTO|EXPIR")
+_DL_ADDRESS = re.compile(r"ADD|ADDRESS|\bPIN\b|\b\d{6}\b")
+_DL_LABELS = {
+    "valid": _DL_VALID, "issue": re.compile(r"ISSUE|\bDOI\b"), "dob": re.compile(r"BIRTH|\bDOB\b|D\.O\.B"),
+    "name": re.compile(r"\bNAME\b"), "address": _DL_ADDRESS,
+    "relation": re.compile(r"S/?D/?W|SON|DAUGHTER|WIFE|FATHER|GUARDIAN|S/O|D/O|W/O|C/O"),
+    "blood": re.compile(r"BLOOD|ORGAN|DONOR"), "sign": re.compile(r"SIGN|HOLDER"),
+    "class": re.compile(r"\bCOV\b|LMV|MCWG|MCW|TRANS|VEHICLE|CLASS"),
+}
+
+
+def dl_card_incomplete(tokens, image_size=None) -> tuple[str | None, bool]:
+    """(why the licence is not whole, cut for sure) -- (None, False) for a whole card or a poor read.
+
+    MEASURED 2026-12-16 on 10 real + 6 synthetic licences cut in four halves: every whole card read clearly carries
+    BOTH a validity and an address label; a top half loses both, a left / right half runs its text into the cut edge.
+      * CUT FOR SURE (-> FAIL): text runs into an edge (within _PAN_EDGE_MARGIN of a line height) AND at most 4 of the
+        licence's 9 label groups are read -- a whole card shows 5-8.
+      * PART MISSING (-> REVIEW): neither the validity nor the address label is read on a card that is otherwise read
+        (at least 3 label groups) -- the lower part is not in the image, or unreadable: a person / a retake decides.
+    Fewer than 6 tokens or 2 label groups: a poor read, not judged here (the normal REVIEW handles it)."""
+    toks = _card_tokens([t for t in tokens or [] if (t.x1 - t.x0) > 0 and (t.y1 - t.y0) > 0])
+    if len(toks) < 6 or not image_size:
+        return None, False
+    raw = " ".join(str(getattr(t, "text", "") or "") for t in toks).upper()
+    groups = [g for g, rx in _DL_LABELS.items() if rx.search(raw)]
+    if len(groups) < 2:
+        return None, False
+    width, height = float(image_size[0] or 0), float(image_size[1] or 0)
+    line = sorted(t.y1 - t.y0 for t in toks)[len(toks) // 2] or 1.0
+    margins = {"top": min(t.y0 for t in toks) / line, "bottom": (height - max(t.y1 for t in toks)) / line,
+               "left": min(t.x0 for t in toks) / line, "right": (width - max(t.x1 for t in toks)) / line}
+    side = min(margins, key=margins.get)
+    if margins[side] < _PAN_EDGE_MARGIN and len(groups) <= 4:
+        return f"the licence is cut at the {side}: its text runs into the edge and most of it is not in the image", True
+    if len(groups) >= 3 and "valid" not in groups and "address" not in groups:
+        return "the validity and the address are not on the image: the licence may be cut -- upload the whole card", False
+    return None, False
+
+
+def _gate_dl(result: "QuickVerification", tokens=None, image_size=None, image=None) -> "QuickVerification":
+    """A DRIVING LICENCE: the whole card (dl_card_incomplete) and the holder's photograph (documents.yaml
+    DRIVING_LICENCE photo_required). Only ever downgrades: a cut card FAILs, a part / the photo missing is a REVIEW."""
+    from app.agents.verification.rules import _rules_section
+
+    entry = ((_rules_section().get("documents", {}) or {}).get("DRIVING_LICENCE") or {})
+    if entry.get("card_complete_check", True) and tokens and image_size:
+        why, cut = dl_card_incomplete(tokens, image_size)
+        result.checks.append(QuickCheck(name="dl_card_complete", passed=why is None,
+                                        detail=why or "whole licence in the image"))
+        if why:
+            if "DL_CARD_INCOMPLETE" not in result.reason_codes:
+                result.reason_codes.append("DL_CARD_INCOMPLETE")
+            want = "FAIL" if cut else "REVIEW"
+            if _VERDICT_RANK.get(want, 0) > _VERDICT_RANK.get(result.status, 0):
+                result.status = want
+    if entry.get("photo_required") and image is not None:
+        from app.agents.document_agent.face_presence import face_present
+
+        found = face_present(image)
+        if found is not None:
+            result.checks.append(QuickCheck(name="photo_present", passed=found,
+                                            detail="the holder's photograph is on the licence" if found
+                                            else "no photograph found on the licence"))
+            if not found:
+                if "DL_PHOTO_MISSING" not in result.reason_codes:
+                    result.reason_codes.append("DL_PHOTO_MISSING")
+                if _VERDICT_RANK.get("REVIEW", 0) > _VERDICT_RANK.get(result.status, 0):
+                    result.status = "REVIEW"
+    return result
+
+
 def _gate_pan(result: "QuickVerification", text: str,
               tokens=None, image_size=None, image=None) -> "QuickVerification":
-    """Apply the identity gate to a PAN verdict. Only ever downgrades."""
+    """Apply the identity gate to a PAN verdict (and a driving licence's, _gate_dl). Only ever downgrades."""
+    if result.document_class is DocumentClass.DRIVING_LICENCE:
+        return _gate_dl(result, tokens, image_size, image)
     if result.document_class is not DocumentClass.PAN:
         return result
 
@@ -1234,13 +1360,17 @@ def quick_verify_from_tokens(
     image=None,
     requested_class: str | None = None,
     classification: "tuple[DocumentClass, float] | None" = None,
+    photo_image=None,
 ) -> "QuickVerification":
-    """The structural verdict, with PAN identity established separately."""
+    """The structural verdict, with PAN identity established separately. `photo_image`: the page as uploaded (turned
+    upright) for the holder-photograph check -- `image` is the OCR pass that won, whose token coordinates the other
+    checks measure, but whose contrast-boosted copy can hide the photograph (2026-12-16)."""
     result = _quick_verify_from_tokens(
         tokens, image=image, requested_class=requested_class,
         classification=classification)
     text = " ".join(str(getattr(t, "text", "") or "") for t in (tokens or []))
-    return _gate_pan(result, text, tokens or [], getattr(image, "size", None), image)
+    return _gate_pan(result, text, tokens or [], getattr(image, "size", None),
+                     photo_image if photo_image is not None else image)
 
 
 def _verdict_from_text(
@@ -1717,18 +1847,7 @@ def _quick_verify_from_tokens(
                     token
                     for token in tokens
                     if any(
-                        caption_text
-                        in re.sub(
-                            r"[^A-Z]",
-                            "",
-                            str(
-                                getattr(
-                                    token,
-                                    "text",
-                                    "",
-                                )
-                            ).upper(),
-                        )
+                        caption_text in _caption_letters(getattr(token, "text", ""))
                         for caption_text
                         in _SIGNATURE_CAPTIONS
                     )
@@ -2310,12 +2429,7 @@ def quick_verify(
                 token
                 for token in tokens
                 if any(
-                    caption_text
-                    in re.sub(
-                        r"[^A-Z]",
-                        "",
-                        token.text.upper(),
-                    )
+                    caption_text in _caption_letters(token.text)
                     for caption_text
                     in _SIGNATURE_CAPTIONS
                 )

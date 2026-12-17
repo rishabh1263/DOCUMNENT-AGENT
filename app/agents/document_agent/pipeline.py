@@ -1146,6 +1146,9 @@ class Recognition:
     quality: Any = None
     #: The second-engine vote (voting.py): ran, filled fields, disagreements.
     voting: Any = None
+    #: The page as uploaded, turned upright (2026-12-16): what a PHOTO check looks at. `image` is the pass that won --
+    #: a contrast-boosted / binarised copy can hide the holder's photograph (a real licence was "photo missing").
+    source: Any = None
 
 
 def _fill_missing_from_passes(best: "Recognition", attempts: list["Recognition"]) -> None:
@@ -1407,7 +1410,7 @@ def _read_rotations(variants: list, engine=None) -> list:
 # The first look at a card. With DOCUMENT_OCR_ANGLE_CLS=retry (the default) it skips RapidOCR's per-line angle
 # classifier; every later pass keeps it -- the card crop included: it runs only for a card the first pass left
 # short, and on one real licence (dl4) it is the classifier on that crop that reads the holder's name.
-_FIRST_PASSES = frozenset({"standard"})
+_FIRST_PASSES = frozenset({"standard", "date_reread"})   # date_reread: the standard read, sharper (2026-12-15)
 
 
 def _read(engine, array, *, first: bool):
@@ -1730,6 +1733,17 @@ def local_contrast_enabled() -> bool:
     return (os.getenv("DOCUMENT_OCR_LOCAL_CONTRAST", "true") or "true").strip().lower() not in {"false", "0", "no", "off"}
 
 
+#: a date whose year shows only two digits at the end of the token ("02/11/19"): the year was cut off by the read
+_CUT_YEAR = re.compile(r"\b\d{1,2}\s*[/.-]\s*\d{1,2}\s*[/.-]\s*\d{2}$")
+
+
+def _date_reread_side() -> int:
+    try:
+        return int(os.getenv("DOCUMENT_DATE_REREAD_SIDE", "1280"))
+    except ValueError:
+        return 1280
+
+
 def recognise(
     engine,
     image,
@@ -1908,6 +1922,22 @@ def recognise(
     if (legacy_mode and current is not None and escalate and _ocr_cls_retry(engine)
             and current.result.document_type is not DocumentType.UNKNOWN and not _is_complete(current.result)):
         reread = attempt("standard_cls", standard_image)
+        if reread is not None and _quality(reread.result) > _quality(current.result):
+            current = reread
+
+    # A DATE WITH ITS YEAR CUT OFF (2026-12-15, real e-PAN photos of a phone screen): read at DOCUMENT_OCR_MAX_SIDE
+    # (1024) the date of birth came out "02/11/19" -- a two-digit year is never taken as a birth date, so the card
+    # went to review for a date printed in full. The same photo read sharper (up to DOCUMENT_DATE_REREAD_SIDE, 1280)
+    # gives "02/11/1989". One extra pass, only for an identified card missing its date of birth while a date with a
+    # cut-off year is on it; the pass with more fields wins on _quality, so it can only add the date.
+    if (current is not None and not settled and current.result.document_type is not DocumentType.UNKNOWN
+            and "date_of_birth" in _spec_for(current.result)
+            and getattr(current.result.fields.get("date_of_birth"), "value", None) in (None, "")
+            and max(image.size) > max(standard_image.size)):
+        # (no date at all read at 1024 on another e-PAN photo: "01/01/1998" came out only at full size -- so any
+        # missing date of birth qualifies, not only a cut-off year; _CUT_YEAR stays for the log)
+        sharper = preprocess.fit(image, min(max(image.size), _date_reread_side()))
+        reread = attempt("date_reread", sharper)
         if reread is not None and _quality(reread.result) > _quality(current.result):
             current = reread
 
@@ -2123,6 +2153,8 @@ def recognise(
     except Exception:  # noqa: BLE001 - the primary result stands
         logger.warning("Second OCR opinion failed", exc_info=True)
 
+    if best is not None and best.source is None:
+        best.source = image
     return best
 
 

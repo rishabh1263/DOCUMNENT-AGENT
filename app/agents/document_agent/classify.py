@@ -185,7 +185,13 @@ def other_documents(tokens: list[OCRToken], doc_type: DocumentType) -> list[str]
         DocumentType.PASSPORT: bool(_MRZ_RE.search(blob.replace(" ", ""))),
     }
     out = [t.value for t, hit in found.items() if hit and t is not doc_type]
-    if _aadhaar_number_on_page(tokens):
+    # AN e-PAN PRINTS THE LINKED AADHAAR, MASKED, IN ITS OWN TABLE ROW ("Aadhaar Number XXXXXXXX3213", 2026-12-16):
+    # on a PAN page a masked number beside that caption is the e-PAN's row, not an Aadhaar card
+    compact_blob = re.sub(r"[^A-Z0-9]", "", blob)
+    epan_row = (doc_type is DocumentType.PAN and "AADHAARNUMBER" in compact_blob
+                and re.search(r"X{4,}\d{4}", compact_blob) is not None
+                and not re.search(r"(?<![X\d])\d{4}\s?\d{4}\s?\d{4}(?!\d)", blob))
+    if _aadhaar_number_on_page(tokens) and not epan_row:
         out.append("AADHAAR")
     # TWO CARDS OF THE SAME TYPE (review 2026-12-02): two PANs / EPICs / licences of different people -- two DISTINCT
     # numbers of this type, more than two characters apart (one number misread twice is not two cards). The passport

@@ -25,6 +25,7 @@ import requests
 import yaml
 
 HERE = Path(__file__).resolve().parent
+REPORTS = HERE / "reports"          # every Excel report is saved here
 FILE_TYPES = {".jpg", ".jpeg", ".png", ".pdf", ".webp", ".tif", ".tiff", ".bmp"}
 DEFAULT_URL = "http://127.0.0.1:8020/api/v1/document-agent"
 
@@ -53,6 +54,15 @@ class Row:
     expected_result: str = ""
     mismatches: list = field(default_factory=list)
     error: str = ""
+    # for the developer: what the API itself said
+    request_id: str = ""
+    codes: list = field(default_factory=list)
+    failed_checks: list = field(default_factory=list)
+    areas: list = field(default_factory=list)
+    classification: str = ""
+    ocr: str = ""
+    stage_ms: dict = field(default_factory=dict)
+    raw: str = ""
 
 
 # ---------------------------------------------------------------------------------------------------- calling ------
@@ -102,6 +112,16 @@ def judge(row: Row, body: dict, cfg: dict, expected: dict | None) -> None:
     row.detected = str((body.get("document") or {}).get("type") or "")
     row.fields = {k: v for k, v in ((body.get("extraction") or {}).get("fields") or {}).items()
                   if v not in (None, "", [], {}) and not isinstance(v, (dict, list))}
+    import json as _json
+
+    proc = body.get("processing") or {}
+    row.request_id = str(body.get("request_id") or "")
+    cls, ocr = proc.get("classification") or {}, proc.get("ocr") or {}
+    row.classification = f"{cls.get('status', '-')} (confidence {cls.get('confidence', '-')})" if cls else ""
+    row.ocr = f"{ocr.get('status', '-')} (confidence {ocr.get('confidence', '-')})" if ocr else ""
+    row.stage_ms = {k: v for k, v in proc.items() if k.endswith("_ms")}
+    row.failed_checks = [k for k, v in (ver.get("checks") or {}).items() if str(v).upper() != "PASS"]
+    row.raw = _json.dumps(body, ensure_ascii=False, indent=1)[:32000] if body else ""
 
     for name, status in (ver.get("checks") or {}).items():
         words = checks_words.get(name, name.replace("_", " ").capitalize())
@@ -115,7 +135,18 @@ def judge(row: Row, body: dict, cfg: dict, expected: dict | None) -> None:
 
     owners = set()
     codes = list(ver.get("reason_codes") or [])
-    codes += [e.get("code") for e in body.get("errors") or [] if isinstance(e, dict) and e.get("code")]
+    for e in body.get("errors") or []:
+        if not (isinstance(e, dict) and e.get("code")):
+            continue
+        code = e["code"]
+        # the API sends "Required fields missing: [...]" under DOCUMENT_PROCESSING_ERROR: that is a field the card
+        # did not show / OCR did not read, not a crash (2026-12-15: the report said "The API failed while processing")
+        if code == "DOCUMENT_PROCESSING_ERROR" and "required field" in str(e.get("message") or "").lower():
+            code = "REQUIRED_FIELD_MISSING"
+        codes.append(code)
+    row.codes = list(dict.fromkeys(codes))
+    areas = cfg.get("check_areas") or {}
+    row.areas = [areas[c] for c in row.failed_checks if c in areas]
     for code in dict.fromkeys(codes):
         info = reasons.get(code)
         if code == "DOCUMENT_PROCESSING_ERROR":     # the API's own message says what stopped it (e.g. a field not read)
@@ -144,6 +175,8 @@ def judge(row: Row, body: dict, cfg: dict, expected: dict | None) -> None:
         for f in cfg.get("date_fields") or []:
             if f in row.fields and dpat and not any(p.search(str(row.fields[f]).strip()) for p in dpat):
                 row.format_problems.append(f"{f} = '{row.fields[f]}' is not a date")
+        if row.missing or row.format_problems:
+            row.areas.append(f"field extraction: app/agents/document_agent/fields/ ({row.slot.lower()})")
         if row.missing:
             row.wrong.append("Fields not read: " + ", ".join(row.missing))
             row.fixes.append("SUCCESS but required fields missing: field extraction needs a fix for this layout.")
@@ -197,6 +230,7 @@ def judge(row: Row, body: dict, cfg: dict, expected: dict | None) -> None:
         row.verdict = "CHECK"
     if row.verdict == "OK" and not row.fixes:
         row.fixes = ["-"]
+    row.areas = list(dict.fromkeys(row.areas))
 
 
 # ---------------------------------------------------------------------------------------------------- running ------
@@ -342,6 +376,85 @@ def write_excel(rows: list[Row], path: Path, *, slot: str, url: str, folder: str
         fs.column_dimensions[col].width = w
     fs.freeze_panes = "A2"
 
+    def header(sheet, names, widths_):
+        for j, (c, w) in enumerate(zip(names, widths_), 1):
+            cell = sheet.cell(1, j, c)
+            cell.font, cell.fill = bold, head_fill
+            sheet.column_dimensions[get_column_letter(j)].width = w
+        sheet.freeze_panes = "A2"
+
+    # ISSUES BY CAUSE: one line per cause -- what to fix first, where in the code, on which files
+    cs = wb.create_sheet("Issues by cause", 1)
+    header(cs, ["Cause (reason code / failed check)", "Meaning", "Code area to fix", "Files", "Count", "Fix"],
+           [36, 40, 55, 45, 7, 55])
+    reasons_cfg = rules().get("reasons") or {}
+    checks_cfg, areas_cfg = rules().get("checks") or {}, rules().get("check_areas") or {}
+    causes: dict[str, dict] = {}
+    for r in rows:
+        if r.verdict == "OK":
+            continue
+        keys = list(r.codes) + [f"check:{c}" for c in r.failed_checks]
+        if r.missing:
+            keys.append("fields_not_read:" + ",".join(r.missing))
+        if r.format_problems:
+            keys.append("field_read_wrong")
+        if r.mismatches:
+            keys.append("expected_mismatch")
+        if r.error:
+            keys.append("api_error")
+        for k in keys:
+            c = causes.setdefault(k, {"files": []})
+            c["files"].append(r.file)
+    for i, (k, c) in enumerate(sorted(causes.items(), key=lambda x: -len(x[1]["files"])), 2):
+        if k.startswith("check:"):
+            name = k[6:]
+            meaning, area, fix = (checks_cfg.get(name, name) + ": FAILED", areas_cfg.get(name, "-"),
+                                  "See the reason code on the same files.")
+        elif k in reasons_cfg:
+            meaning, area, fix = reasons_cfg[k]["meaning"], reasons_cfg[k].get("area", "-"), reasons_cfg[k]["fix"]
+        elif k.startswith("fields_not_read:"):
+            meaning, area, fix = ("SUCCESS but these fields were not read: " + k.split(":", 1)[1],
+                                  "field extraction: app/agents/document_agent/fields/<type>.py",
+                                  "Read the field on these layouts.")
+        elif k == "field_read_wrong":
+            meaning, area, fix = ("A field value does not have the right format", "OCR / field extraction",
+                                  "Compare the value with the card; fix OCR or the field rule.")
+        elif k == "expected_mismatch":
+            meaning, area, fix = ("Result or a field differs from the expected answer", "see the other causes of the file",
+                                  "Fix so the API returns the expected answer.")
+        elif k == "api_error":
+            meaning, area, fix = ("The API did not answer", "server / network", "Check the server log for the request.")
+        else:
+            meaning, area, fix = (k.replace("_", " ").capitalize(), "unknown code", "Ask what this code means.")
+        for j, v in enumerate([k, meaning, area, ", ".join(c["files"]), len(c["files"]), fix], 1):
+            cs.cell(i, j, v).alignment = wrap
+
+    # FOR DEVELOPER: what the API said, per file, in its own words
+    ds = wb.create_sheet("For developer")
+    header(ds, ["File", "Slot", "API result", "Detected", "request_id", "Reason codes", "Failed checks",
+                "Code area", "Classification", "OCR", "Stage times (ms)", "Fields read", "Expected vs got", "Time (s)"],
+           [28, 14, 11, 16, 36, 34, 30, 50, 22, 22, 34, 45, 40, 8])
+    for i, r in enumerate(rows, 2):
+        vals = [r.file, r.slot, r.result, r.detected, r.request_id, "\n".join(r.codes) or "-",
+                "\n".join(r.failed_checks) or "-", "\n".join(r.areas) or "-", r.classification or "-", r.ocr or "-",
+                "\n".join(f"{k}: {v}" for k, v in r.stage_ms.items()) or "-",
+                "\n".join(f"{k}: {v}" for k, v in r.fields.items()) or "-", "\n".join(r.mismatches) or "-",
+                round(r.seconds, 1)]
+        for j, v in enumerate(vals, 1):
+            ds.cell(i, j, v).alignment = wrap
+        f = fill_for(r.result)
+        if f:
+            ds.cell(i, 3).fill = f
+
+    # RAW RESPONSES: the API's full JSON (cut at Excel's cell limit)
+    raw = wb.create_sheet("Raw responses")
+    header(raw, ["File", "API response (JSON)"], [30, 160])
+    for i, r in enumerate(rows, 2):
+        raw.cell(i, 1, r.file)
+        raw.cell(i, 2, r.raw or r.error or "-").alignment = wrap
+
+    ws.cell(1, 4, "Share this Excel with the developer: 'Issues by cause' and 'For developer' say what to fix "
+                  "and where.").font = Font(italic=True, color="1F4E78")
     path.parent.mkdir(parents=True, exist_ok=True)
     wb.save(path)
     return path
@@ -364,7 +477,7 @@ def main() -> None:
     expected = load_expected(Path(a.expected)) if a.expected else {}
     rows = run(files, a.type.upper(), a.url, a.token, expected, a.workers,
                progress=lambda d, n, r: print(f"[{d}/{n}] {r.file}: {r.result} -> {r.verdict} ({r.seconds:.1f}s)"))
-    out = Path(a.out) if a.out else folder / f"api_test_{a.type.upper()}_{datetime.now():%Y%m%d_%H%M}.xlsx"
+    out = Path(a.out) if a.out else REPORTS / f"api_test_{a.type.upper()}_{datetime.now():%Y%m%d_%H%M%S}.xlsx"
     print("Excel:", write_excel(rows, out, slot=a.type.upper(), url=a.url, folder=str(folder)))
 
 
