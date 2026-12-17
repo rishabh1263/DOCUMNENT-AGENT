@@ -79,6 +79,66 @@ def _upside_down_share(rapid, array: np.ndarray, boxes: list[np.ndarray]) -> tup
     return sum(1 for label in confident if label == "180") / len(confident), len(confident)
 
 
+def _tall_share(boxes: list[np.ndarray]) -> float:
+    """The share of TEXT LENGTH in tall boxes (each line weighted by its long side): a card's long lines decide, not
+    the many tiny boxes around it (2026-12-16: keyboard key labels behind a sideways licence held the count of tall
+    boxes at 0.58, under the 0.6 needed, and the card was read sideways)."""
+    total = tall = 0.0
+    for b in boxes:
+        w, h = _size(b)
+        total += max(w, h)
+        if h > 1.5 * w:
+            tall += h
+    return tall / total if total else 0.0
+
+
+def _wide_length(boxes: list[np.ndarray]) -> float:
+    """The total length of the WIDE (horizontal) text lines."""
+    return sum(_size(b)[0] for b in boxes if _size(b)[0] >= 1.5 * _size(b)[1])
+
+
+def _decide(rapid, small, min_lines: int, share: float) -> tuple[int, dict[str, Any], bool]:
+    """(turn, evidence, sure) on one copy of the page. `sure`: enough lines and votes, and nothing near a threshold."""
+    from app.agents.document_agent import preprocess
+
+    array = preprocess.to_array(small)
+    boxes = _boxes(rapid, array)
+    if len(boxes) < min_lines:
+        return 0, {"lines": len(boxes), "decision": "too_few_lines"}, False
+    tall = _tall_share(boxes)
+    evidence: dict[str, Any] = {"lines": len(boxes), "tall_share": round(tall, 2), "side": max(small.size)}
+    turn = 0
+    sideways = tall >= share
+    turned_boxes = None
+    if abs(tall - share) < 0.25:
+        # UNCLEAR (2026-12-16: a sideways licence tilted on a keyboard measured 0.52; a 216 px card 0.51): the page is
+        # also read turned a quarter, and the way with MORE HORIZONTAL TEXT (wide lines, by length) is the right axis
+        turned_small = small.rotate(90, expand=True)
+        turned_boxes = _boxes(rapid, preprocess.to_array(turned_small))
+        flat_here, flat_turned = _wide_length(boxes), _wide_length(turned_boxes)
+        evidence.update(wide_here=round(flat_here), wide_turned=round(flat_turned))
+        if max(flat_here, flat_turned) > 0:
+            sideways = flat_turned > 1.2 * flat_here
+            tall = 1.0 if flat_turned > 1.6 * flat_here else 0.0 if flat_here > 1.6 * flat_turned else tall
+    if sideways:                                    # sideways: try one quarter turn, the classifier says
+        turn = 90                                   # whether it was the right one
+        small = small.rotate(90, expand=True)
+        array = preprocess.to_array(small)
+        # re-detected on the turned page, NOT the first boxes turned by arithmetic: tried 2026-12-03, a detector's
+        # boxes around UPRIGHT text are loose, and turned they gave the 0 / 180 classifier fewer, wrong votes
+        boxes = turned_boxes if turned_boxes is not None else _boxes(rapid, array)
+        if len(boxes) < min_lines:
+            return 0, {**evidence, "decision": "sideways_unclear"}, False
+    upside, voters = _upside_down_share(rapid, array, boxes)
+    evidence.update(upside_share=round(upside, 2), voters=voters)
+    if voters >= min_lines and upside >= share:
+        turn = (turn + 180) % 360
+    sure = (evidence["lines"] >= 6 and voters >= min_lines and abs(tall - share) >= 0.2
+            and (upside >= 0.75 or upside <= 0.25))
+    evidence["decision"] = f"turn_{turn}" if turn else "upright"
+    return turn, evidence, sure
+
+
 def upright(image, engine) -> tuple[Any, Orientation]:
     """
     `image` (PIL, full resolution) turned upright, and what was done. Only for a RapidOCR engine; anything else, or
@@ -96,31 +156,18 @@ def upright(image, engine) -> tuple[Any, Orientation]:
         # boxes' shapes and a few line crops, not the OCR-size page -- the detector's cost grows with the pixels, so
         # DOCUMENT_AUTO_ORIENT_MAX_SIDE (640) instead of the OCR size (1024) is ~0.4x the work. 0 = the OCR size.
         side = int(_num("DOCUMENT_AUTO_ORIENT_MAX_SIDE", 640))
-        small = preprocess.standard(image)
-        if side and max(small.size) > side:
-            small = preprocess.fit(small, side)
-        array = preprocess.to_array(small)
-        boxes = _boxes(rapid, array)
-        if len(boxes) < min_lines:
-            return image, Orientation(evidence={"lines": len(boxes), "decision": "too_few_lines"})
-        tall = sum(1 for b in boxes if _size(b)[1] > 1.5 * _size(b)[0])
-        evidence: dict[str, Any] = {"lines": len(boxes), "tall_share": round(tall / len(boxes), 2)}
-        turn = 0
-        if tall / len(boxes) >= share:                  # sideways: try one quarter turn, the classifier says
-            turn = 90                                   # whether it was the right one
-            small = small.rotate(90, expand=True)
-            array = preprocess.to_array(small)
-            # re-detected on the turned page, NOT the first boxes turned by arithmetic: tried 2026-12-03, a detector's
-            # boxes around UPRIGHT text are loose, and turned they gave the 0 / 180 classifier fewer, wrong votes
-            # (2 of 192 sample turns decided the opposite way). Accuracy before the ~1 s.
-            boxes = _boxes(rapid, array)
-            if len(boxes) < min_lines:
-                return image, Orientation(evidence={**evidence, "decision": "sideways_unclear"})
-        upside, voters = _upside_down_share(rapid, array, boxes)
-        evidence.update(upside_share=round(upside, 2), voters=voters)
-        if voters >= min_lines and upside >= share:
-            turn = (turn + 180) % 360
-        evidence["decision"] = f"turn_{turn}" if turn else "upright"
+        page = preprocess.standard(image)
+        small = preprocess.fit(page, side) if side and max(page.size) > side else page
+        turn, evidence, sure = _decide(rapid, small, min_lines, share)
+        # A SECOND, LARGER LOOK WHEN THE FIRST IS NOT SURE (2026-12-16 hard test): a licence photographed small inside
+        # a 12 MP picture (a laptop, a desk) had 2 readable lines at 640 px -- left sideways / upside down. Only
+        # pages bigger than the first look, and only when unsure: an upright clear card pays nothing more.
+        big = int(_num("DOCUMENT_AUTO_ORIENT_RETRY_SIDE", 1600))
+        if not sure and big and max(page.size) > max(small.size):
+            larger = preprocess.fit(page, big) if max(page.size) > big else page
+            turn2, evidence2, sure2 = _decide(rapid, larger, min_lines, share)
+            if sure2 or evidence2.get("lines", 0) > evidence.get("lines", 0):
+                turn, evidence = turn2, {**evidence2, "first_look": evidence}
         if not turn:
             return image, Orientation(evidence=evidence)
         logger.info("document auto-orient: turned %d degrees (%s)", turn, evidence)

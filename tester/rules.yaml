@@ -34,41 +34,41 @@ date_fields: [date_of_birth, date_of_issue, valid_till, date_of_expiry]
 #        system   = the API should have done better on a usable file;
 #        either   = depends on the file -- look at it.
 reasons:
-  DOCUMENT_TYPE_MISMATCH: {meaning: "A different document was uploaded in this slot", whose: document, fix: "Upload the right document in this slot. If it IS the right document, the classifier needs a fix."}
-  DOC_TYPE_MISMATCH: {meaning: "A different document was uploaded in this slot", whose: document, fix: "Upload the right document in this slot. If it IS the right document, the classifier needs a fix."}
-  DOC_CLASS_MISMATCH: {meaning: "A different document was uploaded in this slot", whose: document, fix: "Upload the right document in this slot. If it IS the right document, the classifier needs a fix."}
-  DOC_CLASS_UNRECOGNISED: {meaning: "The document type could not be recognised", whose: either, fix: "If the photo is clear, the classifier needs this layout added; else retake the photo."}
-  DOC_TYPE_UNRECOGNISED: {meaning: "The document type could not be recognised", whose: either, fix: "If the photo is clear, the classifier needs this layout added; else retake the photo."}
-  DOCUMENT_EXPIRED: {meaning: "The document has expired", whose: document, fix: "Ask for a valid (not expired) document."}
-  MULTIPLE_DOCUMENTS_IN_IMAGE: {meaning: "More than one document in one upload", whose: document, fix: "Upload one document per slot."}
-  DOCUMENT_IMAGE_BLURRY: {meaning: "The photo is blurry", whose: document, fix: "Retake the photo in focus. If it looks sharp to you, the blur check is too strict."}
-  DOCUMENT_IMAGE_SEVERELY_BLURRY: {meaning: "The photo is very blurry", whose: document, fix: "Retake the photo in focus."}
-  DOCUMENT_IMAGE_NOISY: {meaning: "The photo is grainy / noisy", whose: document, fix: "Retake in better light."}
-  POOR_SCAN_QUALITY: {meaning: "Scan or photo quality is too low", whose: document, fix: "Retake / rescan at a higher quality."}
-  DOCUMENT_CUT_OFF: {meaning: "Part of the document is cut off", whose: document, fix: "Retake with the whole card in the frame."}
-  DOCUMENT_PARTIALLY_CROPPED: {meaning: "Part of the document is cropped", whose: document, fix: "Retake with the whole card in the frame."}
-  DOCUMENT_UNREADABLE: {meaning: "The text could not be read", whose: either, fix: "If the text is clearly visible, OCR needs a fix; else retake."}
-  DOC_UNREADABLE: {meaning: "The text could not be read", whose: either, fix: "If the text is clearly visible, OCR needs a fix; else retake."}
-  DOC_ILLEGIBLE: {meaning: "The text could not be read", whose: either, fix: "If the text is clearly visible, OCR needs a fix; else retake."}
-  REQUIRED_FIELD_MISSING: {meaning: "A required field is printed but empty / erased", whose: document, fix: "Check the card: a name / father's name is blank or erased."}
-  REQUIRED_FIELD_NOT_FOUND: {meaning: "A required field could not be read", whose: system, fix: "If the field is visible on the card, field extraction needs a fix for this layout."}
-  IDENTIFIER_REPAIRED: {meaning: "The ID number was read with an OCR correction", whose: system, fix: "Check the number against the card; if it is wrong, OCR on this layout needs a fix."}
-  PAGES_DISAGREE: {meaning: "Pages of the PDF show different people / numbers", whose: document, fix: "Upload pages of one document only."}
-  DOCUMENT_PAGES_DISAGREE: {meaning: "Pages of the PDF show different people / numbers", whose: document, fix: "Upload pages of one document only."}
-  ENGINES_DISAGREE: {meaning: "Two OCR readings disagreed", whose: system, fix: "Look at the field values; OCR on this image needs a fix."}
-  SIGNATURE_STRIP_BLANK: {meaning: "The signature area looks blank", whose: either, fix: "If the card is signed, the signature check needs a fix."}
-  SIGNATURE_CAPTION_MISSING: {meaning: "The signature caption was not found", whose: system, fix: "Usually harmless; check the image."}
-  DOCUMENT_ROTATED: {meaning: "The document was rotated", whose: document, fix: "Upload upright (usually handled automatically)."}
-  VERIFICATION_INCONCLUSIVE: {meaning: "Not enough could be read to decide", whose: either, fix: "Clearer photo, or a fix if the photo is fine."}
-  INVALID_DOCUMENT: {meaning: "Not a valid document of this type", whose: either, fix: "Check the file; if it is genuine, the document rules need a look."}
-  DOCUMENT_PROCESSING_ERROR: {meaning: "The API failed while processing", whose: system, fix: "API bug: share this file with the developer."}
-  PDF_PROCESSING_ERROR: {meaning: "The PDF could not be opened", whose: document, fix: "Re-export / re-scan the PDF."}
-  PAN_DOCUMENT_IDENTITY_NOT_ESTABLISHED: {meaning: "PAN card's own identity markers (Income Tax Dept / layout) not confirmed", whose: either, fix: "If it is a genuine, clear PAN card, the PAN identity check needs a fix for this layout (e.g. e-PAN / new design)."}
-  PAN_CARD_INCOMPLETE: {meaning: "Part of the PAN card is missing", whose: document, fix: "Upload the full card."}
-  PAN_DOCUMENT_STRUCTURE_INVALID: {meaning: "The PAN card layout looks wrong", whose: either, fix: "Check the card; if genuine, the layout rules need a fix."}
-  PAN_HOLDER_TYPE_INCONSISTENT: {meaning: "PAN number's 4th letter does not match the holder type (person / company)", whose: either, fix: "Check the PAN number read; if it matches the card, the card may be invalid."}
-  PAN_NAME_FATHER_IDENTICAL: {meaning: "Name and father's name came out the same", whose: system, fix: "Field extraction mixed the two lines: needs a fix for this layout."}
-  PAN_NAME_INITIAL_MISMATCH: {meaning: "PAN number's 5th letter does not match the surname initial", whose: either, fix: "Check the name / number read; if both are right the card may be invalid."}
+  DOCUMENT_TYPE_MISMATCH: {meaning: "A different document was uploaded in this slot", whose: document, fix: "Upload the right document in this slot. If it IS the right document, the classifier needs a fix.", area: "classification: app/agents/verification/basic.py classify() + app/config/documents.yaml markers"}
+  DOC_TYPE_MISMATCH: {meaning: "A different document was uploaded in this slot", whose: document, fix: "Upload the right document in this slot. If it IS the right document, the classifier needs a fix.", area: "classification: app/agents/verification/basic.py classify() + app/config/documents.yaml markers"}
+  DOC_CLASS_MISMATCH: {meaning: "A different document was uploaded in this slot", whose: document, fix: "Upload the right document in this slot. If it IS the right document, the classifier needs a fix.", area: "classification: app/agents/verification/basic.py classify() + app/config/documents.yaml markers"}
+  DOC_CLASS_UNRECOGNISED: {meaning: "The document type could not be recognised", whose: either, fix: "If the photo is clear, the classifier needs this layout added; else retake the photo.", area: "classification: app/agents/verification/basic.py classify() + app/config/documents.yaml markers"}
+  DOC_TYPE_UNRECOGNISED: {meaning: "The document type could not be recognised", whose: either, fix: "If the photo is clear, the classifier needs this layout added; else retake the photo.", area: "classification: app/agents/verification/basic.py classify() + app/config/documents.yaml markers"}
+  DOCUMENT_EXPIRED: {meaning: "The document has expired", whose: document, fix: "Ask for a valid (not expired) document.", area: "verification rules: app/agents/verification/identity_checks.py, rules.py"}
+  MULTIPLE_DOCUMENTS_IN_IMAGE: {meaning: "More than one document in one upload", whose: document, fix: "Upload one document per slot.", area: "workflow: app/agents/document_agent/workflow.py"}
+  DOCUMENT_IMAGE_BLURRY: {meaning: "The photo is blurry", whose: document, fix: "Retake the photo in focus. If it looks sharp to you, the blur check is too strict.", area: "image quality gate: app/agents/document_agent (scan_quality / retake policy)"}
+  DOCUMENT_IMAGE_SEVERELY_BLURRY: {meaning: "The photo is very blurry", whose: document, fix: "Retake the photo in focus.", area: "image quality gate: app/agents/document_agent (scan_quality / retake policy)"}
+  DOCUMENT_IMAGE_NOISY: {meaning: "The photo is grainy / noisy", whose: document, fix: "Retake in better light.", area: "image quality gate: app/agents/document_agent (scan_quality / retake policy)"}
+  POOR_SCAN_QUALITY: {meaning: "Scan or photo quality is too low", whose: document, fix: "Retake / rescan at a higher quality.", area: "image quality gate: app/agents/document_agent (scan_quality / retake policy)"}
+  DOCUMENT_CUT_OFF: {meaning: "Part of the document is cut off", whose: document, fix: "Retake with the whole card in the frame.", area: "image quality gate: app/agents/document_agent (scan_quality / retake policy)"}
+  DOCUMENT_PARTIALLY_CROPPED: {meaning: "Part of the document is cropped", whose: document, fix: "Retake with the whole card in the frame.", area: "image quality gate: app/agents/document_agent (scan_quality / retake policy)"}
+  DOCUMENT_UNREADABLE: {meaning: "The text could not be read", whose: either, fix: "If the text is clearly visible, OCR needs a fix; else retake.", area: "OCR: app/agents/document_agent/ocr.py, pipeline.py"}
+  DOC_UNREADABLE: {meaning: "The text could not be read", whose: either, fix: "If the text is clearly visible, OCR needs a fix; else retake.", area: "OCR: app/agents/document_agent/ocr.py, pipeline.py"}
+  DOC_ILLEGIBLE: {meaning: "The text could not be read", whose: either, fix: "If the text is clearly visible, OCR needs a fix; else retake.", area: "OCR: app/agents/document_agent/ocr.py, pipeline.py"}
+  REQUIRED_FIELD_MISSING: {meaning: "A required field (PAN number / name / date of birth) was not found or not readable -- or a printed caption has nothing under it", whose: either, fix: "Look at the photo: if the field is clearly visible, the reading needs a fix (share the file); if it is blurred, cut or erased, take a new photo.", area: "field reading: app/agents/document_agent/fields/pan.py, pipeline.py; caption check: workflow.py (_captioned_blank)"}
+  REQUIRED_FIELD_NOT_FOUND: {meaning: "A required field could not be read", whose: system, fix: "If the field is visible on the card, field extraction needs a fix for this layout.", area: "field extraction: app/agents/document_agent/fields/<type>.py"}
+  IDENTIFIER_REPAIRED: {meaning: "The ID number was read with an OCR correction", whose: system, fix: "Check the number against the card; if it is wrong, OCR on this layout needs a fix.", area: "OCR: app/agents/document_agent/ocr.py, pipeline.py"}
+  PAGES_DISAGREE: {meaning: "Pages of the PDF show different people / numbers", whose: document, fix: "Upload pages of one document only.", area: "workflow: app/agents/document_agent/workflow.py"}
+  DOCUMENT_PAGES_DISAGREE: {meaning: "Pages of the PDF show different people / numbers", whose: document, fix: "Upload pages of one document only.", area: "workflow: app/agents/document_agent/workflow.py"}
+  ENGINES_DISAGREE: {meaning: "Two OCR readings disagreed", whose: system, fix: "Look at the field values; OCR on this image needs a fix.", area: "OCR: app/agents/document_agent/ocr.py, pipeline.py"}
+  SIGNATURE_STRIP_BLANK: {meaning: "The signature area looks blank", whose: either, fix: "If the card is signed, the signature check needs a fix.", area: "signature check: app/agents/signature/presence.py"}
+  SIGNATURE_CAPTION_MISSING: {meaning: "The signature caption was not found", whose: system, fix: "Usually harmless; check the image.", area: "signature check: app/agents/signature/presence.py"}
+  DOCUMENT_ROTATED: {meaning: "The document was rotated", whose: document, fix: "Upload upright (usually handled automatically).", area: "OCR: app/agents/document_agent/ocr.py, pipeline.py"}
+  VERIFICATION_INCONCLUSIVE: {meaning: "Not enough could be read to decide", whose: either, fix: "Clearer photo, or a fix if the photo is fine.", area: "verification rules: app/agents/verification/identity_checks.py, rules.py"}
+  INVALID_DOCUMENT: {meaning: "Not a valid document of this type", whose: either, fix: "Check the file; if it is genuine, the document rules need a look.", area: "classification: app/agents/verification/basic.py classify() + app/config/documents.yaml markers"}
+  DOCUMENT_PROCESSING_ERROR: {meaning: "The API failed while processing", whose: system, fix: "API bug: share this file with the developer.", area: "workflow: app/agents/document_agent/workflow.py"}
+  PDF_PROCESSING_ERROR: {meaning: "The PDF could not be opened", whose: document, fix: "Re-export / re-scan the PDF.", area: "PDF rendering: app/agents/document_agent/pdf_source.py"}
+  PAN_DOCUMENT_IDENTITY_NOT_ESTABLISHED: {meaning: "PAN card's own identity markers (Income Tax Dept / layout) not confirmed", whose: either, fix: "If it is a genuine, clear PAN card, the PAN identity check needs a fix for this layout (e.g. e-PAN / new design).", area: "verification rules: app/agents/verification/identity_checks.py, rules.py (PAN identity)"}
+  PAN_CARD_INCOMPLETE: {meaning: "Part of the PAN card is missing", whose: document, fix: "Upload the full card.", area: "verification rules: app/agents/verification/identity_checks.py, rules.py"}
+  PAN_DOCUMENT_STRUCTURE_INVALID: {meaning: "The PAN card layout looks wrong", whose: either, fix: "Check the card; if genuine, the layout rules need a fix.", area: "verification rules: app/agents/verification/identity_checks.py, rules.py"}
+  PAN_HOLDER_TYPE_INCONSISTENT: {meaning: "PAN number's 4th letter does not match the holder type (person / company)", whose: either, fix: "Check the PAN number read; if it matches the card, the card may be invalid.", area: "verification rules: app/agents/verification/identity_checks.py, rules.py"}
+  PAN_NAME_FATHER_IDENTICAL: {meaning: "Name and father's name came out the same", whose: system, fix: "Field extraction mixed the two lines: needs a fix for this layout.", area: "field extraction: app/agents/document_agent/fields/<type>.py"}
+  PAN_NAME_INITIAL_MISMATCH: {meaning: "PAN number's 5th letter does not match the surname initial", whose: either, fix: "Check the name / number read; if both are right the card may be invalid.", area: "verification rules: app/agents/verification/identity_checks.py, rules.py"}
 
 # the checks the API returns (PASS / FAIL), in plain words
 checks:
@@ -85,3 +85,19 @@ checks:
   required_fields_present: Required fields present
   identifier_read_as_printed: ID number read as printed
   pages_consistent: Pages consistent
+
+# the code area each FAILED check points to (developer sheet)
+check_areas:
+  document_legible: "OCR: app/agents/document_agent/ocr.py, pipeline.py"
+  document_class_identified: "classification: app/agents/verification/basic.py classify() + app/config/documents.yaml markers"
+  identifier_format_valid: "OCR: app/agents/document_agent/ocr.py, pipeline.py / field extraction: app/agents/document_agent/fields/<type>.py"
+  scan_quality: "image quality gate: app/agents/document_agent (scan_quality / retake policy)"
+  signature_present: "signature check: app/agents/signature/presence.py"
+  matches_requested_class: "classification: app/agents/verification/basic.py classify() + app/config/documents.yaml markers"
+  document_not_expired: "verification rules: app/agents/verification/identity_checks.py, rules.py"
+  pan_card_complete: "verification rules: app/agents/verification/identity_checks.py, rules.py"
+  pan_document_identity: "verification rules: app/agents/verification/identity_checks.py, rules.py (PAN identity)"
+  single_document_in_image: "workflow: app/agents/document_agent/workflow.py"
+  required_fields_present: "field extraction: app/agents/document_agent/fields/<type>.py"
+  identifier_read_as_printed: "OCR: app/agents/document_agent/ocr.py, pipeline.py"
+  pages_consistent: "workflow: app/agents/document_agent/workflow.py"
