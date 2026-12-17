@@ -192,6 +192,45 @@ def deskew(img: Image.Image, degrees: float) -> Image.Image:
     )
 
 
+def tilt_correct(img: Image.Image, min_degrees: float = 8.0) -> Image.Image:
+    """
+    Straighten a card photographed at an angle (e.g. 30-60 degrees), which `deskew` refuses (it only does <= 25).
+
+    The angle comes from the card's outline (the largest solid, rectangle-like blob). Quarter turns are left to the
+    sideways-card retry, so the angle is folded to the nearest axis: -45..45 degrees. Unchanged when no outline is
+    found or the card is already within 8 degrees of straight.
+    shortcut: a hand or desk merging with the card can skew the outline's angle; then the retry just fails to help.
+    """
+    if (os.getenv("DOCUMENT_OCR_TILT") or "on").strip().lower() == "off":
+        return img
+    try:
+        import cv2
+
+        grey = np.asarray(img.convert("L"))
+        scale = min(1.0, 700 / max(grey.shape))
+        small = cv2.GaussianBlur(cv2.resize(grey, None, fx=scale, fy=scale) if scale < 1 else grey, (5, 5), 0)
+        best = None
+        for mode in (cv2.THRESH_BINARY, cv2.THRESH_BINARY_INV):
+            _, mask = cv2.threshold(small, 0, 255, mode + cv2.THRESH_OTSU)
+            mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8))
+            contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            for c in contours:
+                area = cv2.contourArea(c)
+                (_, _), (w, h), angle = cv2.minAreaRect(c)
+                if 0.12 * small.size <= area <= 0.92 * small.size and w * h and area / (w * h) >= 0.8:
+                    if best is None or area > best[0]:
+                        best = (area, angle)
+        if best is None:
+            return img
+        angle = best[1] % 90
+        angle = angle - 90 if angle > 45 else angle
+        if abs(angle) < min_degrees:
+            return img
+        return img.rotate(angle, expand=True, resample=Image.BICUBIC, fillcolor=(255, 255, 255))
+    except Exception:  # noqa: BLE001 - leave the image as it is
+        return img
+
+
 def boost_contrast(img: Image.Image) -> Image.Image:
     """
     Raise LOCAL contrast, leaving the image in colour.

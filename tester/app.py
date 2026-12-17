@@ -7,6 +7,7 @@ from pathlib import Path
 
 import streamlit as st
 
+import results_store
 import tester
 
 st.set_page_config(page_title="Document API Tester", page_icon="🧪", layout="wide")
@@ -128,6 +129,9 @@ with st.expander("Expected answers (optional) — to check right vs wrong exactl
         expected = tester.load_expected(p)
         st.success(f"{len(expected)} expected row(s) loaded")
 
+results_dir = st.text_input("Results folder (updated on every run, never duplicated)", str(Path(__file__).resolve().parent / "results"),
+                            key="results_dir")
+
 if st.button("▶ Run test", type="primary", disabled=not files, key="run"):
     bar = st.progress(0.0, text="Starting...")
     live = st.empty()
@@ -139,16 +143,12 @@ if st.button("▶ Run test", type="primary", disabled=not files, key="run"):
         live.dataframe(seen, width="stretch", hide_index=True)
 
     rows = tester.run(files, slot, url, token, expected, workers, progress)
-    out = Path(folder or tempfile.gettempdir()) / f"api_test_{slot}_{datetime.now():%Y%m%d_%H%M}.xlsx"
-    try:
-        tester.write_excel(rows, out, slot=slot, url=url, folder=folder)
-    except PermissionError:
-        out = Path(tempfile.gettempdir()) / out.name
-        tester.write_excel(rows, out, slot=slot, url=url, folder=folder)
-    st.session_state["report"] = (rows, out)
+    labels_all = {k: v.get("label", k) for k, v in (tester.rules().get("documents") or {}).items()}
+    saved = results_store.save(rows, Path(results_dir), labels_all)
+    st.session_state["report"] = (rows, Path(results_dir), saved)
 
 if "report" in st.session_state:
-    rows, out = st.session_state["report"]
+    rows, out, saved = st.session_state["report"]
     n = len(rows) or 1
     ok = sum(r.verdict == "OK" for r in rows)
     prob = sum(r.verdict == "PROBLEM" for r in rows)
@@ -159,9 +159,13 @@ if "report" in st.session_state:
     m[2].metric("Problem (API fix)", prob)
     m[3].metric("Check the file", chk)
     m[4].metric("Avg time (s)", round(sum(r.seconds for r in rows) / n, 1))
-    st.success(f"Excel saved: {out}")
-    st.download_button("⬇ Download Excel report", out.read_bytes(), file_name=out.name,
-                       mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", key="dl_top")
+    st.success(f"Saved to {out}  (one folder per document type, each with passed / failed and its Excel)")
+    counts = {}
+    for s in saved:
+        folder, status = s["Saved to"].split("/")
+        counts.setdefault(folder, {"Folder": folder, "passed": 0, "failed": 0})[status] += 1
+    st.dataframe(list(counts.values()), width="stretch", hide_index=True)
+    st.dataframe(saved, width="stretch", hide_index=True)
 
     cards, table = st.tabs(["📄 Per file", "📋 Table"])
     with cards:

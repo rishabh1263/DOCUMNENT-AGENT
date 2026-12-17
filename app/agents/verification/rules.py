@@ -316,7 +316,10 @@ def _check_pan(fields: dict[str, Any]) -> list[tuple[str, str, str]]:
         # name counts too: a married woman's PAN keeps the surname she was
         # issued it under, which her father's name carries (2026-12-15).
         family = [w for w in re.split(r"[^A-Z]+", str(fields.get("father_name") or "").upper()) if w]
-        if words and not any(w[0] == initial for w in words + family):
+        # a name the OCR ran together without a space (GOPALPANWAR; spacing is only restored where Tesseract is
+        # installed) hides the surname inside one word: the initial may start any part of it
+        merged = len(words) == 1 and len(words[0]) >= 9 and initial in words[0]
+        if words and not merged and not any(w[0] == initial for w in words + family):
             findings.append((
                 _severity("PAN", "name_initial", "advisory"),
                 "PAN_NAME_INITIAL_MISMATCH",

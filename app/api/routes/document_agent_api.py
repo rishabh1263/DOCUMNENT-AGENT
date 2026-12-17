@@ -215,10 +215,10 @@ async def process_document_api(
         if isinstance(out, dict):
             out["options"] = out_opts
             _no_queue_here(out)
-            # A PDF THAT COULD NOT BE OPENED (2026-12-09, DEF-05): a "%PDF" header over broken bytes passes the
+            # A PDF (or image) THAT COULD NOT BE OPENED (2026-12-09, DEF-05): a "%PDF" header over broken bytes passes the
             # upload gate and fails in the renderer -- answered 422 (the same body), not 200, like a corrupt image
             if _gate_on and out.get("status") == "FAILED" and any(
-                    isinstance(e, dict) and e.get("code") == "PDF_PROCESSING_ERROR" for e in out.get("errors") or []):
+                    isinstance(e, dict) and e.get("code") in ("PDF_PROCESSING_ERROR", "IMAGE_DECODE_FAILED") for e in out.get("errors") or []):
                 response.status_code = status.HTTP_422_UNPROCESSABLE_ENTITY
         return out
 

@@ -68,7 +68,13 @@ def call_api(path: Path, slot: str, url: str, token: str = "", operation: str = 
             r = requests.post(url, files={"file": (path.name, fh)}, data=data, headers=headers, timeout=timeout)
         secs = time.perf_counter() - t
         try:
-            return r.status_code, r.json(), secs, ""
+            body = r.json()
+            detail = body.get("detail") if isinstance(body, dict) else None
+            # a refused file (corrupt, encrypted, empty ...) says why in detail.message: show it, don't just print "HTTP 422"
+            errs = body.get("errors") if isinstance(body, dict) else None
+            msg = ((detail.get("message", "") if isinstance(detail, dict) else "")
+                   or (errs[0].get("message", "") if errs and isinstance(errs[0], dict) else "")) if r.status_code >= 400 else ""
+            return r.status_code, body, secs, msg
         except ValueError:
             return r.status_code, {}, secs, f"not JSON: {r.text[:200]}"
     except requests.RequestException as exc:
@@ -102,11 +108,20 @@ def judge(row: Row, body: dict, cfg: dict, expected: dict | None) -> None:
         (row.right if str(status).upper() == "PASS" else row.wrong).append(
             words if str(status).upper() == "PASS" else f"{words}: FAILED")
 
+    # "Image quality OK" beside an unreadable photo is misleading: the quality line only counts when the text read
+    if str((ver.get("checks") or {}).get("document_legible", "PASS")).upper() == "FAIL" \
+            or (body.get("capture") or {}).get("retake_recommended"):
+        row.right = [r for r in row.right if r != checks_words.get("scan_quality", "scan quality")]
+
     owners = set()
     codes = list(ver.get("reason_codes") or [])
     codes += [e.get("code") for e in body.get("errors") or [] if isinstance(e, dict) and e.get("code")]
     for code in dict.fromkeys(codes):
         info = reasons.get(code)
+        if code == "DOCUMENT_PROCESSING_ERROR":     # the API's own message says what stopped it (e.g. a field not read)
+            said = next((e.get("message") for e in body.get("errors") or [] if isinstance(e, dict) and e.get("code") == code), "")
+            if said.startswith("Required fields missing"):
+                continue                              # already reported by REQUIRED_FIELD_MISSING, in plainer words
         if info:
             row.wrong.append(info["meaning"])
             row.fixes.append(info["fix"])
@@ -158,7 +173,11 @@ def judge(row: Row, body: dict, cfg: dict, expected: dict | None) -> None:
             row.fixes.insert(0, "Does not match the expected answer: the API needs a fix for this file.")
             owners.add("system")
 
-    if row.error:
+    if row.error and row.http and 400 <= row.http < 500:
+        row.wrong.insert(0, row.error)                  # the API answered and refused the file, with its reason
+        row.fixes.insert(0, "Upload a good copy of the file.")
+        owners.add("document")
+    elif row.error:
         row.wrong.insert(0, row.error)
         row.fixes.insert(0, "The API did not answer: check the URL / that the server is running / the token.")
         owners.add("system")

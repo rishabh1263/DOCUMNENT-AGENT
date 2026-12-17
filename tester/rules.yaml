@@ -50,7 +50,7 @@ reasons:
   DOCUMENT_UNREADABLE: {meaning: "The text could not be read", whose: either, fix: "If the text is clearly visible, OCR needs a fix; else retake."}
   DOC_UNREADABLE: {meaning: "The text could not be read", whose: either, fix: "If the text is clearly visible, OCR needs a fix; else retake."}
   DOC_ILLEGIBLE: {meaning: "The text could not be read", whose: either, fix: "If the text is clearly visible, OCR needs a fix; else retake."}
-  REQUIRED_FIELD_MISSING: {meaning: "A required field is printed but empty / erased", whose: document, fix: "Check the card: a name / father's name is blank or erased."}
+  REQUIRED_FIELD_MISSING: {meaning: "A required field was not read (cut off, covered, erased or unclear)", whose: document, fix: "Check the card for the field named in the reason; if it is clearly visible, OCR needs a fix."}
   REQUIRED_FIELD_NOT_FOUND: {meaning: "A required field could not be read", whose: system, fix: "If the field is visible on the card, field extraction needs a fix for this layout."}
   IDENTIFIER_REPAIRED: {meaning: "The ID number was read with an OCR correction", whose: system, fix: "Check the number against the card; if it is wrong, OCR on this layout needs a fix."}
   PAGES_DISAGREE: {meaning: "Pages of the PDF show different people / numbers", whose: document, fix: "Upload pages of one document only."}

@@ -526,23 +526,33 @@ def _signed_below_values(image, tokens) -> bool:
         anchor = max(values, key=lambda t: t.y1)
         line = sorted(t.y1 - t.y0 for t in card)[len(card) // 2]
         stamp_top = min([t.y0 for t in tokens if t not in card and t.y0 > anchor.y1] or [image.height])
-        box = (int(max(0, min(t.x0 for t in card))), int(anchor.y1),
-               int(min(image.width, max(t.x1 for t in card))), int(min(stamp_top, anchor.y1 + 3.5 * line)))
-        if box[2] - box[0] < 20 or box[3] - box[1] < 8:
-            return False
-        strip = image.convert("RGB").crop(box)
-        draw = ImageDraw.Draw(strip)
-        for t in card:                       # the card's own print in the strip is not a signature
-            if t.y1 > box[1] and t.y0 < box[3]:
-                draw.rectangle([t.x0 - box[0] - 2, t.y0 - box[1] - 2, t.x1 - box[0] + 2, t.y1 - box[1] + 2],
-                               fill="white")
-        buf = io.BytesIO()
-        strip.save(buf, "PNG")
-        verdict = presence.check(buf.getvalue(), ocr=lambda grey: (0, 0.0), source="capture")
-        blank = verdict["status"] == presence.REJECTED and any(
-            r in (presence.SIGNATURE_PRESENCE_BLANK, presence.SIGNATURE_PRESENCE_DOT, presence.SIGNATURE_PRESENCE_LINE)
-            for r in verdict["reasons"])
-        return not blank
+        left, right = int(max(0, min(t.x0 for t in card))), int(min(image.width, max(t.x1 for t in card)))
+        below = (left, int(anchor.y1), right, int(min(stamp_top, anchor.y1 + 3.5 * line)))
+        # THE SIGNATURE BESIDE THE LAST VALUE (2026-12-17, a PAN whose date of birth is the bottom line: the holder
+        # signs to its right, not under it): the same band, from the value's end across 40% of the card's width
+        beside = (int(anchor.x1), int(max(0, anchor.y0 - 1.5 * line)), int(min(right, anchor.x1 + 0.4 * (right - left))),
+                  int(min(image.height, anchor.y1 + 0.5 * line)))
+        for box in (below, beside):
+            if box[2] - box[0] < 20 or box[3] - box[1] < 8:
+                continue
+            strip = image.convert("RGB").crop(box)
+            draw = ImageDraw.Draw(strip)
+            for t in card:                       # the card's own print in the strip is not a signature
+                if t.y1 > box[1] and t.y0 < box[3] and t.x1 > box[0] and t.x0 < box[2]:
+                    # beside the value, a scribble the OCR "read" as 4-8 bare digits is the signature, not print
+                    if box is beside and re.fullmatch(r"\d{4,8}", str(getattr(t, "text", "")).strip()):
+                        continue
+                    draw.rectangle([t.x0 - box[0] - 2, t.y0 - box[1] - 2, t.x1 - box[0] + 2, t.y1 - box[1] + 2],
+                                   fill="white")
+            buf = io.BytesIO()
+            strip.save(buf, "PNG")
+            verdict = presence.check(buf.getvalue(), ocr=lambda grey: (0, 0.0), source="capture")
+            blank = verdict["status"] == presence.REJECTED and any(
+                r in (presence.SIGNATURE_PRESENCE_BLANK, presence.SIGNATURE_PRESENCE_DOT,
+                      presence.SIGNATURE_PRESENCE_LINE) for r in verdict["reasons"])
+            if not blank:
+                return True
+        return False
     except Exception:  # noqa: BLE001 - not established: a person looks
         logger.debug("signature strip below the values could not be judged", exc_info=True)
         return False

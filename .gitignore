@@ -11,3 +11,15 @@ logs/
 samples/
 
 *.xlsx
+.jpg
+.png
+.xlsx
+result/
+# Ignore common image formats
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.webp
+*.pdf
+*.xlsx#

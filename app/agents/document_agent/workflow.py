@@ -2424,10 +2424,7 @@ def _process_document_sync(
             request_id=request_id,
             timings=timings,
             code="IMAGE_DECODE_FAILED",
-            message=(
-                "The uploaded image could not be decoded: "
-                f"{type(exc).__name__}."
-            ),
+            message="The image is damaged or incomplete and could not be opened. Upload a fresh copy.",
         )
 
     return _process_image(
@@ -3159,7 +3156,7 @@ def _process_pdf(
                     "code": "PDF_PROCESSING_ERROR",
                     # the exception CLASS only: its text can carry server paths (2026-11-27 audit); the
                     # full exception is in the server log above
-                    "message": f"The PDF could not be processed ({type(exc).__name__}).",
+                    "message": "The PDF is damaged or incomplete and could not be opened. Upload a fresh copy.",
                 }
             ],
         )

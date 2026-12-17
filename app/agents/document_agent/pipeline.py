@@ -1649,6 +1649,13 @@ def _choose_retry(current: "Recognition | None", standard_image, report, *, rota
                 # OSD gives the clockwise correction; PIL rotates counter-clockwise
                 return label, lambda a=angle: preprocess.standard(standard_image.rotate(-a, expand=True))
 
+    # A CARD TILTED 8-80 DEGREES (not a quarter turn, which the retry above handles): straighten it from its outline.
+    if rotate and (current is None or not _is_complete(current.result)) and "tilt" not in tried:
+        straight = preprocess.tilt_correct(standard_image)
+        if straight is not standard_image:
+            return "tilt", lambda s=straight: preprocess.standard(s)
+        tried.add("tilt")
+
     planned = preprocess_plan.plan(report) if report is not None else []
     geometry = [v for v in planned if v.label in ("flatten", "deskew")]
     legibility = [v for v in planned if v.label not in ("flatten", "deskew")]
@@ -2023,13 +2030,15 @@ def recognise(
                 break
             label, build = plan
             tried.add(label)
-            budget -= 1
+            budget += 1 if label == "tilt" else -1      # straightening is set-up: it buys both quarter-turn directions
             try:
                 if label == "mrz_band":
                     candidate = band_pass(current)
                 else:
                     built = build()
                     candidate = attempt(label, built) if built is not None else None
+                    if label == "tilt" and candidate is not None:
+                        standard_image, current = built, candidate     # later retries start from the straightened card
             except Exception:  # noqa: BLE001 - a failed recovery costs only itself
                 logger.warning("Recovery pass '%s' failed", label, exc_info=True)
                 candidate = None
