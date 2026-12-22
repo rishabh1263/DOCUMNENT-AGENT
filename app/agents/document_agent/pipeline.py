@@ -1659,6 +1659,14 @@ def _choose_retry(current: "Recognition | None", standard_image, report, *, rota
             return "tilt", lambda s=straight: preprocess.standard(s)
         tried.add("tilt")
 
+    # A quarter turn that did not help was the wrong way round (a straightened card's few tokens give no reliable
+    # direction): try the other ways before spending retries on contrast.
+    if rotate and any(t.startswith("rotate_") for t in tried) and (current is None or not _is_complete(current.result)):
+        for angle in (270, 90, 180):
+            label = f"rotate_{angle}"
+            if label not in tried:
+                return label, lambda a=angle: preprocess.standard(standard_image.rotate(-a, expand=True))
+
     planned = preprocess_plan.plan(report) if report is not None else []
     geometry = [v for v in planned if v.label in ("flatten", "deskew")]
     legibility = [v for v in planned if v.label not in ("flatten", "deskew")]

@@ -43,7 +43,8 @@ def judge(row, labels: dict) -> dict:
     wrong = [w for w in wrong if not w.endswith(": FAILED")] or wrong       # the plain reasons beat "check X: FAILED" lines
     fix = next((f for f in dict.fromkeys(row.fixes) if f and f != "-"), "")
     wanted = labels.get(row.slot) if row.slot and row.slot != "AUTO" else None
-    if row.result == "REVIEW" and not row.error:          # the API asks a person to look: not a failure
+    # the API asks a person to look, or it passed but a field looks odd (format / not read): a person decides, not a failure
+    if (row.result == "REVIEW" or (row.result == "SUCCESS" and (row.missing or row.format_problems) and not row.mismatches)) and not row.error:
         return {"folder": folder if folder != UNKNOWN or not wanted else type_name(row.slot, labels), "detected": folder,
                 "passed": False, "review": True, "problem": "Needs review",
                 "reason": ("; ".join(wrong[:2]) or "The API sent it to manual review")[:220], "fix": fix[:160]}
@@ -89,7 +90,7 @@ def _write(path: Path, data: dict) -> None:
         rows = data[name]
         ws = wb.create_sheet(name)
         lead = ["File"] if name == "Passed" else ["File", "Problem", "Reason", "Fix"]
-        tail = ["Checked on"]
+        tail = ["Time (s)", "Checked on"]
         heads = lead + sorted({h for r in rows for h in r} - set(lead) - set(tail), key=lambda h: [x for r in rows for x in r].index(h)) + tail
         ws.append(heads)
         for r in rows:
@@ -134,12 +135,12 @@ def save(rows: list, root: Path, labels: dict) -> list[dict]:
             shutil.copy2(src, dest_dir / status / name)
         tables = data.setdefault(dest_dir, {"Passed": [], "Review": [], "Failed": []})
         if j["passed"]:
-            tables["Passed"].append({"File": name, **{k.replace("_", " ").title(): v for k, v in row.fields.items()}, "Checked on": now})
+            tables["Passed"].append({"File": name, **{k.replace("_", " ").title(): v for k, v in row.fields.items()}, "Time (s)": round(row.seconds, 1), "Checked on": now})
         else:
             tables["Review" if j.get("review") else "Failed"].append({"File": name, "Problem": j["problem"], "Reason": j["reason"], "Fix": j["fix"],
-                                     "Detected as": j["detected"], "Checked on": now})
+                                     "Detected as": j["detected"], "Time (s)": round(row.seconds, 1), "Checked on": now})
         changed.add(dest_dir)
-        shown.append({"File": name, "Saved to": f"{j['folder']}/{status}", "Problem": j.get("problem", ""), "Detected as": j.get("detected", j["folder"]), "Reason": j.get("reason", "")})
+        shown.append({"File": name, "Saved to": f"{j['folder']}/{status}", "Problem": j.get("problem", ""), "Detected as": j.get("detected", j["folder"]), "Reason": j.get("reason", ""), "Time (s)": round(row.seconds, 1)})
     for d in changed:
         target = d / f"{d.name}.xlsx"
         try:

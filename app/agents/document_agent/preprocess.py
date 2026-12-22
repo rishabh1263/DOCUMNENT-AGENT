@@ -210,14 +210,15 @@ def tilt_correct(img: Image.Image, min_degrees: float = 8.0) -> Image.Image:
         scale = min(1.0, 700 / max(grey.shape))
         small = cv2.GaussianBlur(cv2.resize(grey, None, fx=scale, fy=scale) if scale < 1 else grey, (5, 5), 0)
         best = None
-        for mode in (cv2.THRESH_BINARY, cv2.THRESH_BINARY_INV):
-            _, mask = cv2.threshold(small, 0, 255, mode + cv2.THRESH_OTSU)
+        # Otsu both ways, then two fixed "bright" cuts: a pale card held in a hand merges with the hand under Otsu
+        for mode, level in ((cv2.THRESH_BINARY, 0), (cv2.THRESH_BINARY_INV, 0), (cv2.THRESH_BINARY, 150), (cv2.THRESH_BINARY, 170)):
+            _, mask = cv2.threshold(small, level, 255, mode + (cv2.THRESH_OTSU if not level else 0))
             mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8))
             contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
             for c in contours:
                 area = cv2.contourArea(c)
                 (_, _), (w, h), angle = cv2.minAreaRect(c)
-                if 0.12 * small.size <= area <= 0.92 * small.size and w * h and area / (w * h) >= 0.8:
+                if 0.08 * small.size <= area <= 0.92 * small.size and w * h and area / (w * h) >= 0.8:
                     if best is None or area > best[0]:
                         best = (area, angle)
         if best is None:

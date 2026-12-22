@@ -13,7 +13,7 @@ documents:
     required: [dl_number, name, date_of_birth]
     optional: [guardian_name, date_of_issue, valid_till, address, pin_code, vehicle_classes]
     formats:
-      dl_number: '^[A-Z]{2}[0-9]{2}[ -]?[0-9]{4}[ -]?[0-9]{5,8}$|^[A-Z]{2}-?[0-9]{2,}'
+      dl_number: '^[A-Z]{2}[0-9]{2}[ -]?[0-9]{4}[ -]?[0-9]{5,8}$|^[A-Z]{2}-?[0-9]{2,}|^[0-9]{1,6}/[A-Z]{2,4}/[0-9]{2,4}$'  # last: older state formats, e.g. 39712/NLG/1997
       pin_code: '^[1-9][0-9]{5}$'
   VOTER_ID:
     label: Voter ID
@@ -64,6 +64,7 @@ reasons:
   DOCUMENT_PROCESSING_ERROR: {meaning: "The API failed while processing", whose: system, fix: "API bug: share this file with the developer.", area: "workflow: app/agents/document_agent/workflow.py"}
   PDF_PROCESSING_ERROR: {meaning: "The PDF could not be opened", whose: document, fix: "Re-export / re-scan the PDF.", area: "PDF rendering: app/agents/document_agent/pdf_source.py"}
   PAN_DOCUMENT_IDENTITY_NOT_ESTABLISHED: {meaning: "PAN card's own identity markers (Income Tax Dept / layout) not confirmed", whose: either, fix: "If it is a genuine, clear PAN card, the PAN identity check needs a fix for this layout (e.g. e-PAN / new design).", area: "verification rules: app/agents/verification/identity_checks.py, rules.py (PAN identity)"}
+  DL_CARD_INCOMPLETE: {meaning: "Part of the driving licence is missing, or the photo is too small to judge", whose: either, fix: "Upload the whole card. If the whole card is clearly visible, the completeness check needs a fix.", area: "verification rules: app/agents/verification/basic.py dl_card_incomplete()"}
   PAN_CARD_INCOMPLETE: {meaning: "Part of the PAN card is missing", whose: document, fix: "Upload the full card.", area: "verification rules: app/agents/verification/identity_checks.py, rules.py"}
   PAN_DOCUMENT_STRUCTURE_INVALID: {meaning: "The PAN card layout looks wrong", whose: either, fix: "Check the card; if genuine, the layout rules need a fix.", area: "verification rules: app/agents/verification/identity_checks.py, rules.py"}
   PAN_HOLDER_TYPE_INCONSISTENT: {meaning: "PAN number's 4th letter does not match the holder type (person / company)", whose: either, fix: "Check the PAN number read; if it matches the card, the card may be invalid.", area: "verification rules: app/agents/verification/identity_checks.py, rules.py"}
@@ -99,6 +100,7 @@ reasons:
   DOCUMENT_PROCESSING_ERROR: {meaning: "The API failed while processing", whose: system, fix: "API bug: share this file with the developer."}
   PDF_PROCESSING_ERROR: {meaning: "The PDF could not be opened", whose: document, fix: "Re-export / re-scan the PDF."}
   PAN_DOCUMENT_IDENTITY_NOT_ESTABLISHED: {meaning: "PAN card's own identity markers (Income Tax Dept / layout) not confirmed", whose: either, fix: "If it is a genuine, clear PAN card, the PAN identity check needs a fix for this layout (e.g. e-PAN / new design)."}
+  DL_CARD_INCOMPLETE: {meaning: "Part of the driving licence is missing, or the photo is too small to judge", whose: either, fix: "Upload the whole card. If the whole card is clearly visible, the completeness check needs a fix."}
   PAN_CARD_INCOMPLETE: {meaning: "Part of the PAN card is missing", whose: document, fix: "Upload the full card."}
   PAN_DOCUMENT_STRUCTURE_INVALID: {meaning: "The PAN card layout looks wrong", whose: either, fix: "Check the card; if genuine, the layout rules need a fix."}
   PAN_HOLDER_TYPE_INCONSISTENT: {meaning: "PAN number's 4th letter does not match the holder type (person / company)", whose: either, fix: "Check the PAN number read; if it matches the card, the card may be invalid."}
