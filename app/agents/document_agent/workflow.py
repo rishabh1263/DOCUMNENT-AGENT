@@ -2549,6 +2549,16 @@ def _process_image(
 
     document_class, classification_confidence = classification
 
+    # The caption classifier read nothing it knows (a licence whose "Driving Licence" caption is not on the card, a few
+    # garbled words) but the card extractor identified the card from its own labels and number: believe the extractor.
+    if document_class.value == "UNKNOWN" and _type_value(recognition.result.document_type) != "UNKNOWN":
+        try:
+            document_class = type(document_class)(_type_value(recognition.result.document_type))
+            classification_confidence = 0.5
+            classification = (document_class, classification_confidence)
+        except ValueError:
+            pass
+
     ocr_confidence = _mean_confidence(tokens)
 
     # ---------------------------------------------------------------

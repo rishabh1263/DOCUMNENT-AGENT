@@ -42,6 +42,12 @@ def _detector(score: float):
     return det
 
 
+def _prepare(image, cv2, longest: float):
+    bgr = cv2.cvtColor(np.asarray(image.convert("RGB")), cv2.COLOR_RGB2BGR)
+    scale = min(1.0, longest / max(bgr.shape[:2]))
+    return cv2.resize(bgr, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA) if scale < 1 else bgr
+
+
 def face_present(image) -> bool | None:
     """True: a face is printed / shown; False: none found; None: the detector could not run."""
     try:
@@ -55,13 +61,21 @@ def face_present(image) -> bool | None:
         if scale < 1:
             bgr = cv2.resize(bgr, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
         det = _detector(float(cfg.get("min_score", 0.6)))
-        # a card photographed sideways or upside down: the printed photo turns with it
-        for turn in _TURNS:
-            img = bgr if turn is None else cv2.rotate(bgr, turn)
-            det.setInputSize((img.shape[1], img.shape[0]))
-            _n, faces = det.detect(img)
-            if faces is not None and len(faces):
-                return True
+        # a card photographed sideways or upside down: the printed photo turns with it. A card tilted ~45 degrees
+        # defeats the detector, so the straightened card is tried last.
+        from app.agents.document_agent.preprocess import tilt_correct
+
+        pil = image if hasattr(image, "convert") else None
+        straight = tilt_correct(pil) if pil is not None else None
+        for base in (bgr, None if straight is None or straight is pil else _prepare(straight, cv2, longest)):
+            if base is None:
+                continue
+            for turn in _TURNS:
+                img = base if turn is None else cv2.rotate(base, turn)
+                det.setInputSize((img.shape[1], img.shape[0]))
+                _n, faces = det.detect(img)
+                if faces is not None and len(faces):
+                    return True
         return False
     except Exception:  # noqa: BLE001 - not judged
         return None

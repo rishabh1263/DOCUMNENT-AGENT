@@ -192,42 +192,78 @@ def deskew(img: Image.Image, degrees: float) -> Image.Image:
     )
 
 
+def _find_card(img: Image.Image):
+    """(tilt degrees folded to -45..45, the card's 4 corners in `img` pixels) from its outline, or None.
+    The outline is the largest solid, rectangle-like blob: Otsu both ways, then two fixed "bright" cuts (a pale card
+    held in a hand merges with the hand under Otsu)."""
+    import cv2
+
+    grey = np.asarray(img.convert("L"))
+    scale = min(1.0, 700 / max(grey.shape))
+    small = cv2.GaussianBlur(cv2.resize(grey, None, fx=scale, fy=scale) if scale < 1 else grey, (5, 5), 0)
+    best = None
+    for mode, level in ((cv2.THRESH_BINARY, 0), (cv2.THRESH_BINARY_INV, 0), (cv2.THRESH_BINARY, 150), (cv2.THRESH_BINARY, 170)):
+        _, mask = cv2.threshold(small, level, 255, mode + (cv2.THRESH_OTSU if not level else 0))
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8))
+        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        for c in contours:
+            area = cv2.contourArea(c)
+            rect = cv2.minAreaRect(c)
+            w, h = rect[1]
+            if 0.08 * small.size <= area <= 0.92 * small.size and w * h and area / (w * h) >= 0.8:
+                if best is None or area > best[0]:
+                    best = (area, rect)
+    if best is None:
+        return None
+    angle = best[1][2] % 90
+    angle = angle - 90 if angle > 45 else angle
+    return angle, cv2.boxPoints(best[1]) / scale
+
+
 def tilt_correct(img: Image.Image, min_degrees: float = 8.0) -> Image.Image:
     """
     Straighten a card photographed at an angle (e.g. 30-60 degrees), which `deskew` refuses (it only does <= 25).
 
-    The angle comes from the card's outline (the largest solid, rectangle-like blob). Quarter turns are left to the
-    sideways-card retry, so the angle is folded to the nearest axis: -45..45 degrees. Unchanged when no outline is
-    found or the card is already within 8 degrees of straight.
+    The angle comes from the card's outline (`_find_card`). Quarter turns are left to the sideways-card step, so the
+    angle is folded to the nearest axis: -45..45 degrees. Unchanged when no outline is found or the card is already
+    within 8 degrees of straight.
     shortcut: a hand or desk merging with the card can skew the outline's angle; then the retry just fails to help.
     """
     if (os.getenv("DOCUMENT_OCR_TILT") or "on").strip().lower() == "off":
         return img
     try:
-        import cv2
+        found = _find_card(img)
+        if found is None or abs(found[0]) < min_degrees:
+            return img
+        return img.rotate(found[0], expand=True, resample=Image.BICUBIC, fillcolor=(255, 255, 255))
+    except Exception:  # noqa: BLE001 - leave the image as it is
+        return img
 
-        grey = np.asarray(img.convert("L"))
-        scale = min(1.0, 700 / max(grey.shape))
-        small = cv2.GaussianBlur(cv2.resize(grey, None, fx=scale, fy=scale) if scale < 1 else grey, (5, 5), 0)
-        best = None
-        # Otsu both ways, then two fixed "bright" cuts: a pale card held in a hand merges with the hand under Otsu
-        for mode, level in ((cv2.THRESH_BINARY, 0), (cv2.THRESH_BINARY_INV, 0), (cv2.THRESH_BINARY, 150), (cv2.THRESH_BINARY, 170)):
-            _, mask = cv2.threshold(small, level, 255, mode + (cv2.THRESH_OTSU if not level else 0))
-            mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8))
-            contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-            for c in contours:
-                area = cv2.contourArea(c)
-                (_, _), (w, h), angle = cv2.minAreaRect(c)
-                if 0.08 * small.size <= area <= 0.92 * small.size and w * h and area / (w * h) >= 0.8:
-                    if best is None or area > best[0]:
-                        best = (area, angle)
-        if best is None:
+
+def straighten_card(img: Image.Image, min_degrees: float = 8.0, margin: float = 0.04) -> Image.Image:
+    """
+    A tilted card turned straight AND cropped out of its background, from the full-resolution upload, so the OCR size
+    is spent on the card and not on the hand / desk around it. Unchanged (the same object) when no outline is found
+    or the tilt is under `min_degrees`: an upright photo is never touched. Quarter turns are left to orient.upright.
+    Off with DOCUMENT_OCR_TILT=off or DOCUMENT_CARD_NORMALISE=off.
+    """
+    if any((os.getenv(k) or "on").strip().lower() == "off" for k in ("DOCUMENT_OCR_TILT", "DOCUMENT_CARD_NORMALISE")):
+        return img
+    try:
+        found = _find_card(img)
+        if found is None or abs(found[0]) < min_degrees:
             return img
-        angle = best[1] % 90
-        angle = angle - 90 if angle > 45 else angle
-        if abs(angle) < min_degrees:
-            return img
-        return img.rotate(angle, expand=True, resample=Image.BICUBIC, fillcolor=(255, 255, 255))
+        angle, corners = found
+        turned = img.rotate(angle, expand=True, resample=Image.BICUBIC, fillcolor=(255, 255, 255))
+        # PIL turns counter-clockwise about the centre; the canvas grows, so the centre moves with it
+        theta = np.deg2rad(angle)
+        d = corners - np.array([img.width / 2, img.height / 2])
+        x = d[:, 0] * np.cos(theta) + d[:, 1] * np.sin(theta) + turned.width / 2
+        y = -d[:, 0] * np.sin(theta) + d[:, 1] * np.cos(theta) + turned.height / 2
+        pad_x, pad_y = margin * (x.max() - x.min()), margin * (y.max() - y.min())
+        box = (max(0, int(x.min() - pad_x)), max(0, int(y.min() - pad_y)),
+               min(turned.width, int(x.max() + pad_x)), min(turned.height, int(y.max() + pad_y)))
+        return turned.crop(box) if box[2] - box[0] > 50 and box[3] - box[1] > 50 else turned
     except Exception:  # noqa: BLE001 - leave the image as it is
         return img
 

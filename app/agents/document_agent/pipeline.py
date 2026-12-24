@@ -1856,6 +1856,10 @@ def recognise(
     if rotate:
         from app.agents.document_agent import orient
 
+        # A TILTED CARD (8-45 degrees off an axis) is straightened and cropped from the full-resolution upload first,
+        # so orientation and OCR see an axis-aligned card (a quarter turn is orient's job).
+        image = preprocess.straighten_card(image)
+
         image, orientation = orient.upright(image, engine)
 
     # WHAT IS WRONG WITH THE IMAGE, measured once, before any OCR.
