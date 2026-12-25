@@ -177,4 +177,50 @@ def upright(image, engine) -> tuple[Any, Orientation]:
         return image, Orientation(evidence={"decision": f"error:{type(exc).__name__}"})
 
 
-__all__ = ["Orientation", "enabled", "upright"]
+def lazy() -> bool:
+    """DOCUMENT_AUTO_ORIENT_LAZY (default true): judge orientation from the first pass's own boxes; the up-front
+    detection runs only when they do not show a clearly upright card."""
+    return enabled() and (os.getenv("DOCUMENT_AUTO_ORIENT_LAZY", "true") or "true").strip().lower() not in {
+        "0", "false", "no", "off"}
+
+
+def clearly_upright(image, tokens, engine) -> bool:
+    """True only on clear evidence from a first pass read upright: enough lines, few tall boxes, and the 0/180 line
+    classifier on its widest lines voting (almost) all 0. Anything less -> False (upright() then decides, as
+    before). Never raises."""
+    rapid = getattr(engine, "_engine", None)
+    if rapid is None or not hasattr(rapid, "text_cls"):
+        return False
+    try:
+        min_lines = int(_num("DOCUMENT_AUTO_ORIENT_MIN_LINES", 3))
+        words = [t for t in tokens or [] if (getattr(t, "text", "") or "").strip()
+                 and (t.x1 - t.x0) > 0 and (t.y1 - t.y0) > 0]
+        if len(words) < min_lines:
+            return False
+        tall = sum(1 for t in words if (t.y1 - t.y0) > 1.5 * (t.x1 - t.x0))
+        if tall / len(words) >= 0.25:
+            return False
+        wide = [t for t in words if (t.x1 - t.x0) >= 1.5 * (t.y1 - t.y0)]
+        wide.sort(key=lambda t: -(t.x1 - t.x0))
+        wide = wide[: int(_num("DOCUMENT_AUTO_ORIENT_MAX_LINES", 12))]
+        if len(wide) < min_lines:
+            return False
+        rgb = image.convert("RGB")
+        crops = []
+        for t in wide:
+            box = (max(0, int(t.x0)), max(0, int(t.y0)), min(rgb.width, int(t.x1) + 1), min(rgb.height, int(t.y1) + 1))
+            if box[2] - box[0] >= 4 and box[3] - box[1] >= 4:
+                crops.append(np.ascontiguousarray(np.asarray(rgb.crop(box))[:, :, ::-1]))
+        if len(crops) < min_lines:
+            return False
+        _imgs, results, _elapsed = rapid.text_cls(crops)
+        confident = [str(label) for label, score in results if float(score) >= 0.9]
+        if len(confident) < min_lines:
+            return False
+        return sum(1 for label in confident if label == "180") / len(confident) <= 0.2
+    except Exception as exc:  # noqa: BLE001 - not established: upright() decides
+        logger.debug("lazy orientation check unavailable: %s", type(exc).__name__)
+        return False
+
+
+__all__ = ["Orientation", "clearly_upright", "enabled", "lazy", "upright"]

@@ -71,6 +71,13 @@ def card_not_judged(text: str) -> bool:
     low = str(text or "").lower()
     if any(str(m).lower() in low for m in spec.get("card_not_judged_text") or []):
         return True
+    # OCR GLUES WORDS (2026-12-22: "e-PermanentAccountNumberCard" missed "e-Permanent Account Number" and an Instant
+    # e-PAN went to review for no signature): a long marker is also matched letters-only; a short one ("e-PAN") stays
+    # exact so it is never found inside a name
+    squash = _re.sub(r"[^a-z0-9]", "", low)
+    if any(len(m) >= 10 and m in squash
+           for m in (_re.sub(r"[^a-z0-9]", "", str(x).lower()) for x in spec.get("card_not_judged_text") or [])):
+        return True
     types = {str(t).upper() for t in spec.get("card_not_judged_pan_holder_types") or []}
     found = _re.search(r"(?<![A-Z0-9])[A-Z]{3}([A-Z])[A-Z][0-9]{4}[A-Z](?![A-Z0-9])", str(text or "").upper())
     return bool(found and found.group(1) in types)

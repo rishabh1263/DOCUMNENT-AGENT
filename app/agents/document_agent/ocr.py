@@ -23,6 +23,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
+from contextlib import contextmanager
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -119,11 +120,25 @@ def _to_box_token(text, confidence, box) -> OCRToken:
     """Build an OCRToken with real x0/y0/x1/y1 from a 4-point polygon."""
     xs = [float(p[0]) for p in box]
     ys = [float(p[1]) for p in box]
-    return OCRToken(
+    token = OCRToken(
         text=str(text),
         confidence=float(confidence),
         x0=min(xs), y0=min(ys), x1=max(xs), y1=max(ys),
     )
+    if len(box) == 4:
+        # the line's own direction (its longer quad edge), length and thickness: lets the extractor level a tilted card
+        import math
+
+        (ax, ay), (bx, by), (cx, cy) = [(float(p[0]), float(p[1])) for p in box[:3]]
+        top, side = math.hypot(bx - ax, by - ay), math.hypot(cx - bx, cy - by)
+        dx, dy = ((bx - ax, by - ay) if top >= side else (cx - bx, cy - by))
+        angle = math.degrees(math.atan2(dy, dx))
+        while angle > 90:
+            angle -= 180
+        while angle <= -90:
+            angle += 180
+        token.quad_angle, token.quad_len, token.quad_thick = angle, max(top, side), min(top, side)
+    return token
 
 
 def angle_cls_mode() -> str:
@@ -186,6 +201,7 @@ class RapidOCREngine:
                 _default_ocr_threads(),
             )
 
+        self._threads = threads
         try:
             from rapidocr_onnxruntime import RapidOCR
 
@@ -338,6 +354,75 @@ class RapidOCREngine:
             self._to_tokens(result),
             elapsed_ms,
         )
+
+    def read_while(self, array: np.ndarray, worth: Any, begun: dict | None = None, top: float = 0.0) -> tuple[list[OCRToken], dict | None]:
+        """
+        read_array(upright=True) for a caller that looks for one page among many (2026-12-25).
+
+        Three quarters of a page's time goes into recognising its lines, and the library reads the narrow ones first.
+        After the narrower half `worth(texts)` is asked: yes, and the rest is read (nothing was wasted, the text is the
+        same); no, and ([], what was read) comes back. Hand that in as `begun` to read the page on from there.
+
+        `top`: only this share of the lines, from the top of the page (whose slip it is and of which month); they come back
+        together with what was begun. Fewer still when `worth(the first texts)` is satisfied with them.
+        """
+        recognise, left = self._engine.text_rec, {}
+
+        def in_two_steps(crops: list, return_word_box: bool = False) -> tuple[list, float]:
+            order = np.argsort(np.array([c.shape[1] / float(c.shape[0]) for c in crops]))          # as the library does
+            batch = int(getattr(recognise, "rec_batch_num", 6) or 6)
+            half = len(crops) if len(crops) < 4 * batch else -(-len(crops) // (2 * batch)) * batch
+            resume = bool(begun) and begun.get("lines") == len(crops)
+            out, spent = list(begun["out"]) if resume else [("", 0.0)] * len(crops), 0.0
+            if top:                                                   # the library hands the lines over from the top down
+                few, most = 4 * batch, max(4 * batch, int(top * len(crops)))
+                steps = [[i for i in order if i < few], [i for i in order if few <= i < most]]
+            elif resume:
+                steps = [[i for i in order if i not in begun["done"]]]
+            else:
+                steps = [order[:half], order[half:]]
+            for step in steps:
+                if not len(step):
+                    continue
+                got, seconds = recognise([crops[i] for i in step], return_word_box)
+                spent += seconds
+                for i, line in zip(step, got):
+                    out[i] = line
+                if top:
+                    left.update(lines=len(crops), out=out, done=left.get("done", set()) | {int(i) for i in step})
+                    if worth and worth([out[i][0] for i in sorted(step)]):
+                        break
+                elif len(step) == half < len(crops) and not resume and step[0] == order[0] and not worth([line[0] for line in got]):
+                    left.update(lines=len(crops), out=out, done={int(i) for i in step})
+                    break
+            return out, spent
+
+        find = getattr(self._engine, "auto_text_det", None)
+
+        def find_once(picture: Any) -> Any:                           # the lines were found when the page was begun
+            if begun and "found" in begun:
+                return begun["found"]
+            left_found["found"] = find(picture)
+            return left_found["found"]
+
+        left_found: dict = {}
+        self._engine.text_rec = in_two_steps
+        if find is not None:
+            self._engine.auto_text_det = find_once
+        try:
+            result, _ = self._engine(array, use_cls=False)
+        finally:
+            self._engine.text_rec = recognise
+            if find is not None:
+                self._engine.auto_text_det = find
+        if left:
+            left.update(left_found)
+        return ([], left) if left and not top else (self._to_tokens(result), left or None)
+
+    def read_line(self, array: np.ndarray) -> str:
+        """The text of a picture that is one line: letters only, no search for lines."""
+        result, _ = self._engine(array, use_det=False, use_cls=False)
+        return str(result[0][0]) if result else ""
 
     # ------------------------------------------------------------------------
     # REPRESENTATIVE WARMUP
@@ -674,6 +759,69 @@ logger = logging.getLogger(__name__)
 _THREAD_LOCAL = threading.local()
 
 
+@contextmanager
+def reading_with(engine: Any, recogniser: str = "", find_side: int = 0):
+    """
+    `engine` with another model reading the lines it finds, for one page (2026-12-25).
+
+    "ppocrv6_small": the PP-OCRv6 small recogniser that the rapidocr package brings along (the passbook uses it). On
+    salary slips it is some 17 % faster than PP-OCRv4 and keeps words apart; its line FINDER is twice as slow and is not
+    used. Built once per engine, so no session is shared between threads. "" or a model that cannot be loaded: as before.
+
+    `find_side`: the lines are looked for on a copy this large and still read from the full picture (0 = on the picture).
+    """
+    rapid = getattr(engine, "_engine", None)
+    other = _other_recogniser(engine, recogniser) if recogniser and rapid is not None else None
+    find = getattr(rapid, "auto_text_det", None) if find_side else None
+    if other is None and find is None:
+        yield engine
+        return
+
+    def find_small(picture: Any) -> Any:
+        scale = find_side / max(picture.shape[:2])
+        if scale >= 1:
+            return find(picture)
+        boxes, seconds = find(cv2.resize(picture, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA))
+        return (None if boxes is None else [box / scale for box in boxes]), seconds
+
+    usual = rapid.text_rec
+    if other is not None:
+        rapid.text_rec = other
+    if find is not None:
+        rapid.auto_text_det = find_small
+    try:
+        yield engine
+    finally:
+        rapid.text_rec = usual
+        if find is not None:
+            rapid.auto_text_det = find
+
+
+def _other_recogniser(engine: Any, name: str) -> Any:
+    built = engine.__dict__.setdefault("_recognisers", {})
+    if name not in built:
+        built[name] = None                                            # a failure is not tried again on every page
+        try:
+            if name != "ppocrv6_small":
+                raise ValueError(f"unknown recogniser {name!r}")
+            from importlib.util import find_spec
+
+            import rapidocr_onnxruntime
+            import yaml
+            from rapidocr_onnxruntime.ch_ppocr_rec import TextRecognizer
+
+            model = Path(find_spec("rapidocr").origin).parent / "models" / "PP-OCRv6_rec_small.onnx"  # type: ignore[union-attr, arg-type]
+            if not model.is_file():
+                raise FileNotFoundError(model.name)
+            settings = yaml.safe_load((Path(rapidocr_onnxruntime.__file__).parent / "config.yaml").read_text(encoding="utf-8"))["Rec"]
+            threads = int(getattr(engine, "_threads", 0) or 0)
+            settings.update(model_path=str(model), intra_op_num_threads=threads or -1, inter_op_num_threads=1 if threads else -1)
+            built[name] = TextRecognizer(settings)
+        except Exception as exc:  # noqa: BLE001 - the usual model reads on
+            logger.warning("recogniser %s not available (%s); the usual one is used", name, type(exc).__name__)
+    return built[name]
+
+
 def get_engine(
     engine_name: str | None = None,
 ) -> OCREngine:
@@ -820,7 +968,12 @@ def _default_ocr_threads() -> int:
     # 10-core / 16-thread laptop, 3 workers: 4 threads per engine against 2 -- interleaved single-document A/B
     # (2 rounds x 10 synthetic cards) P50 4.9 s vs 6.0 s; production entry point, 8 cards, documents / minute
     # 22.0 vs 13.5 one at a time and 26.1 vs 19.0 four at a time. A host with 8 logical CPUs still gets 2.
-    return max(2, (logical * 3 // 4) // workers)
+    # HALF THE LOGICAL CPUS PER ENGINE, NOT DIVIDED BY THE WORKERS (2026-12-21, owner: "pan ka time 1 sec ke under").
+    # MEASURED on 100 real ET PANs, this 16-thread laptop, 3 workers: 8 threads vs 4 -- one at a time median 728 vs
+    # 898 ms (70 vs 59 under 1 s), fields identical; four at a time 45-46 vs 45 documents/minute, p90 8.1-8.4 vs
+    # 8.9-9.1 s. A single request used only a quarter of the machine. DOCUMENT_OCR_THREADS overrides.
+    del workers
+    return max(2, logical // 2)
 
 
 _OCR_EXECUTOR = ThreadPoolExecutor(

@@ -1,0 +1,63 @@
+# =====================================================================================================================
+# TWO DOCUMENTS IN ONE SLOT (owner 2026-12-23: "koi bhi 2 alag docs aaye ek slot pe toh review").
+#
+# A photo or page that holds the slot's own card AND another document goes to REVIEW (MULTIPLE_DOCUMENTS_IN_IMAGE), its
+# fields withheld. The other document's own NUMBER (PAN, EPIC, licence with its year, passport MRZ, Aadhaar) is found by
+# app/agents/document_agent/classify.py. This file names a document by what is PRINTED on it, for one whose number is
+# hidden, cut or unreadable (a PAN photographed with an Aadhaar whose number was covered), and for documents that have
+# no such number (marksheet, passbook, salary slip, bill ...).
+#
+# A document counts when its markers found on the page add up to `needed`. Capital letters and digits only, no spaces
+# or punctuation. One marker alone is enough only when no other document prints it.
+#   text        found anywhere on the page
+#   line        the whole printed line (after a separator): "पुरुष / Male" -> MALE
+#   year_line   a line that ends in a year alone, its words up to two letters misread: "YerofBirh 2005" on a tiny photo
+#               (a PAN prints a whole date there, 31/12/2005)
+# ignore_on     slots whose own card prints these words: that document is then looked for by its number only
+# unless        words that say the page is the slot's own document after all (an e-PAN prints the linked Aadhaar row and
+#               the gender in its table)
+# =====================================================================================================================
+enabled: true
+needed: 1.0
+documents:
+  AADHAAR:
+    text: { UNIQUEIDENTIFICATION: 1.0, MERAAADHAAR: 1.0, YEAROFBIRTH: 1.0, GOVERNMENTOFINDIA: 0.5, UIDAI: 0.5,
+            ENROLMENTNO: 0.5, AADHAAR: 0.5 }
+    line: { MALE: 0.5, FEMALE: 0.5 }
+    year_line: { YEAROFBIRTH: 0.5 }
+    ignore_on: [VOTER_ID]
+    unless: [AADHAARNUMBER, GENDER]
+  VOTER_ID:
+    text: { ELECTIONCOMMISSION: 1.0, ELECTORPHOTOIDENTITY: 1.0, ELECTORSPHOTOIDENTITY: 1.0 }
+  DRIVING_LICENCE:
+    text: { DRIVINGLICENCE: 1.0, DRIVINGLICENSE: 1.0, AUTHORISATIONTODRIVE: 1.0 }
+  PASSPORT:
+    text: { REPUBLICOFINDIA: 0.5, PASSPORTNO: 0.5, PLACEOFISSUE: 0.5, DATEOFEXPIRY: 0.5 }
+  PAN:
+    text: { INCOMETAXDEPARTMENT: 0.5, PERMANENTACCOUNTNUMBER: 0.5 }
+  BANK_DOCUMENT:
+    text: { PASSBOOK: 0.5, IFSC: 0.5, STATEMENTOFACCOUNT: 0.5, ACCOUNTSTATEMENT: 0.5, OPENINGBALANCE: 0.5,
+            CLOSINGBALANCE: 0.5, SAVINGSACCOUNT: 0.5, SAVINGSBANK: 0.5, CUSTOMERID: 0.5, MICR: 0.5, CHEQUE: 0.5 }
+  MARKSHEET:
+    text: { STATEMENTOFMARKS: 1.0, MARKSHEET: 1.0, MARKSOBTAINED: 0.5, SECONDARYEDUCATION: 0.5, EXAMINATION: 0.5,
+            UNIVERSITY: 0.5, SEMESTER: 0.5, BACHELOROF: 0.5, MASTEROF: 0.5, ROLLNO: 0.5, SEATNO: 0.5 }
+  SALARY_SLIP:
+    text: { SALARYSLIP: 1.0, PAYSLIP: 1.0, NETPAY: 0.5, EARNINGS: 0.5, DEDUCTIONS: 0.5, GROSSSALARY: 0.5 }
+  ITR:
+    text: { INCOMETAXRETURN: 0.5, ASSESSMENTYEAR: 0.5, TOTALINCOME: 0.5, TAXPAYABLE: 0.5 }
+  RESUME:
+    text: { CURRICULUMVITAE: 1.0, WORKEXPERIENCE: 0.5, CAREEROBJECTIVE: 0.5 }
+  BILL:
+    text: { ELECTRICITYBILL: 1.0, TAXINVOICE: 1.0, GSTIN: 0.5, INVOICENO: 0.5, BILLNO: 0.5, AMOUNTPAYABLE: 0.5 }
+  CERTIFICATE:
+    text: { BIRTHCERTIFICATE: 1.0, CASTECERTIFICATE: 1.0, DOMICILECERTIFICATE: 1.0, INCOMECERTIFICATE: 1.0,
+            LEAVINGCERTIFICATE: 1.0, RATIONCARD: 1.0, SALEDEED: 1.0 }
+# a PAN card photographed WITH a bank / salary document: the bank words alone made the page "not a PAN" (a statement
+# prints the holder's PAN). Both together are printed on the card itself, never on a statement or a slip
+pan_card_masthead: [INCOMETAXDEPARTMENT, PERMANENTACCOUNTNUMBER]
+# A DOCUMENT NONE OF THE LISTS KNOWS: a card carries little text, so a page with much more is the card and something
+# else (reported as OTHER_DOCUMENT). MEASURED 2026-12-23 on 96 real PAN cards: letters and digits read p50 162, p90 286,
+# the most 416 (front and back together); the four above that were e-PAN sheets (958-1,389), known by `unless`. Only
+# cards measured are listed here.
+wordy_page:
+  PAN: { more_than: 520, unless: [GENDER, AADHAAR, ELECTRONICALLY, EPAN] }

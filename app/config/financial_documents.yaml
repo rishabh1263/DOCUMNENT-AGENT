@@ -27,6 +27,17 @@ itr:
   # paid are not). A printed amount that is such a multiple and within half of it of (payable - paid) reconciles
   # (2 of the 4 sample mismatches were a refund of ...0 against taxes paid ending in 4)
   payable_rounding_rupees: 10
+  # 2026-12-23: after a complete acknowledgement only the top right corner of the next pages is looked at (from `left`
+  # of the width, down to `bottom` of the height); one is read in full only when the corner shows a later assessment year or an unreadable one
+  page_peek:
+    enabled: true
+    left: 0.5
+    bottom: 0.25
+  # when the first read leaves something open (PAN, name, income, or figures that do not add up), the whole page is read
+  # once more at these sizes (pixels on the long edge), and taken only when it is then complete
+  second_look:
+    enabled: true
+    page_sides: [2200, 1900]
   # the acknowledgement prints a refund as "(-) 12,345" (and sometimes a payable as "(+) 12,345"): the marker is the
   # sign. Unparsed, the refund line was skipped and a row label read instead -- all 4 sample MISMATCHes (2026-11-02)
   negative_markers: ["(-)"]
@@ -48,14 +59,33 @@ itr:
 scan_ocr:
   ITR:
     upright: true
+    # 2026-12-23: pages are read at this size (pixels on the long edge), not brought down to 1024 -- a lone "0" was lost
+    # there. +0.5 s on the page, and most second reads are no longer needed
+    side: 1600
+    # the page is one table: its rows are levelled before they are read (a photo's left-over tilt put amounts half a row off)
+    level_rows: true
     osd: fallback
     osd_min_tokens: 25
     early_stop: true
+    # 2026-12-21 (real scan turned 90/180/270 and tilted 8/-12 degrees: all PARTIAL, three WRONG figures): tilts up to
+    # this many degrees are straightened, and a page whose first read shows it is not upright is turned
+    deskew_max_angle: 20
+    orientation_check: true
   SALARY_SLIP:
     upright: true
+    # 2026-12-25: as the ITR above. At 1024 a digit of the net pay was misread and a real slip was refused
+    side: 1600
+    draw_side: 2400          # a page larger than A4 (a 3531 x 5000 scan took 2 s only to be straightened)
+    # PP-OCRv6 small reads the lines, PP-OCRv4 still finds them (measured 2026-12-25 on 23 slips). Empty = PP-OCRv4 for both
+    recogniser: ppocrv6_small
+    find_side: 1120          # the lines are looked for on a copy this large, and read from the full one (0 = on the full one)
+    check_straightened: true # upside down or not is asked of the page that was read
+    level_rows: true
     osd: fallback
     osd_min_tokens: 25
     early_stop: true
+    deskew_max_angle: 20
+    orientation_check: true
 
 # =====================================================================================================================
 # ITR-V / ITR-U ACKNOWLEDGEMENT FIGURES: which row is which, by MEANING (app/agents/itr/extract.py, 2026-11-12).
@@ -80,12 +110,26 @@ itr_captions:
     any: ["total taxes paid", "taxes paid", "tax paid"]
     not: ["tax and interest paid"]
   tax_payable_or_refundable:
-    any: ["tax payable/(-)refundable", "payable(+)/refundable(-)", "tax payable/refundable", "tax due"]
+    any: ["tax payable/(-)refundable", "tax payable(-)refundable", "payable(+)/refundable(-)", "tax payable/refundable", "tax due"]
     # ITR-U prints "Amount payable (+)/ Refundable(-) as per Updated return" (and "... as per earlier return") ABOVE
     # its own "Tax due (8 - 9)": those are the return's tax, not what is still due (2 real ITR-Us read as MISMATCH)
     not: ["as per earlier", "as per updated"]
+  current_year_business_loss:
+    any: ["current year business loss if any", "current year business loss"]
+  # how the acknowledgement words the section it was filed under and the taxpayer's status; a scan's glued or misread
+  # words are given back like this
+  filed_under_wording: ["139(1)-On or before due date", "139(4)-After due date", "139(5)-Revised Return",
+                        "139(8A)-Updated Return"]
+  status_wording: ["Individual", "HUF", "Firm", "Private company", "Public company", "Trust", "AOP/BOI",
+                   "Local authority", "Artificial juridical person", "Co-operative society"]
   # a row label ("2" in "Total Income 2 9,99,999") is a small plain number in front of the value
   max_row_label: 30
+  # on a SCAN, a caption of at least this many letters is still recognised with this many letters misread or lost
+  # ("Total taxnterestandFeepayable"); "Interest and Fee Payable" is 8 letters away from it. Below 27
+  # the shorter "total tax and interest payable" would also take the row "Additional Tax and interest payable" (another
+  # table). 0 = exact only
+  near_caption_min_letters: 27
+  near_caption_max_edits: 3
 
 # Extra captions that identify a document class, added to the built-in ones in app/agents/verification/basic.py
 # (marker = the caption with spaces and punctuation removed, upper case; weight = what it adds to the class score;
@@ -116,3 +160,83 @@ salary_captions:
   # one of these starts each slip when several months are in one document
   slip_headers: ["SALARY FOR THE MONTH OF", "PAYSLIP FOR THE MONTH OF", "PAY SLIP FOR THE MONTH OF",
                  "SALARY SLIP FOR THE MONTH OF", "PAYSLIP FOR THE MONTH", "PAY SLIP FOR"]
+
+# =====================================================================================================================
+# SALARY SLIP READ BY THE PLACE OF ITS WORDS (app/agents/salary_slip/by_place.py, 2026-12-25). Captions are compared by
+# their letters only (case, spaces, dots and a bracket such as "(A)" or "(Rs.)" do not count); from 8 letters on, one
+# misread letter is allowed. A new payroll wording is added here, not in the code.
+# =====================================================================================================================
+salary_cells:
+  enabled: true
+  sure_name: 0.96          # a name read less surely than this is looked for on one more page, if there is one
+  # first the top of every picture page is read (this share of its lines): whose slip it is, which month. Then only the
+  # latest month in full. 0 = off: the first complete slip is taken, whatever stands behind it
+  glance_share: 0.4
+  most_glances: 12
+  most_pages: 6            # picture pages read while looking for the slip
+  most_pages_every: 12    # the same when every slip of the file is asked for (all_slips)
+  most_slips: 2            # picture slips read when the first is not complete
+  second_look_side: 2200   # a slip that does not add up is read once more at this size
+  rows_below: 14           # how far below a heading its figure may stand ("Net Pay" as the last column of the table)
+  least_net: 500           # a smaller net pay is a stray figure
+  captions:
+    name: ["Employee Name", "Name of Employee", "Name of the Employee", "Emp Name", "Empl Name", "Name", "Name of Workman", "Workman Name",
+           "Staff Name", "Employee's Name", "Sri/Smt", "Shri/Smt", "Sri/Smt/Kum", "Shri/Smt/Kum", "Mr/Mrs", "Mr/Ms", "Mr/Mrs/Ms"]
+    code: ["Employee Code", "Employee ID", "Employee No", "Employee Number", "Emp Code", "Emp ID", "Emp No", "Empl No", "EC No", "Ecode",
+           "Staff No", "Staff ID", "Personnel No", "Employee", "Token No"]
+    code+name: ["Emp No/Name", "Employee No/Name", "Emp Code/Name", "Employee Code/Name"]
+    designation: ["Designation", "Job Title", "Desig", "Desgn", "Post", "Position"]
+    joining: ["Date of Joining", "DOJ", "Joining Date", "Date of Join", "Join Date", "Joined On", "Date Joined"]
+    uan: ["UAN", "UAN No", "UAN Number", "PF UAN", "PF UAN No", "EPF UAN", "Universal Account Number", "Universal Account No"]
+    pan: ["PAN", "PAN No", "PAN Number", "Income Tax No (PAN)", "PAN Card No"]
+    gross: ["Total Earnings", "Total Earning", "Gross Earnings", "Gross Earning", "Total Salary", "Gross Salary", "Gross Pay", "Gross Wages",
+            "Gross", "Gross Amount", "Total Gross", "Gross Total", "Total Earned", "Total Earning in Rs", "Total Earnings Rs", "Total Addition",
+            "Gross Earned", "Earnings Total", "Total Gross Salary", "Total Payments", "Total Pay and Allowances"]
+    deductions: ["Total Deductions", "Total Deduction", "Gross Deductions", "Gross Deduction", "Deductions if any", "Total Deduction in Rs",
+                 "Total Deductions Rs", "Deductions Total", "Deduction Total", "Ded Total", "Total Ded", "Sum of Deductions & Recoveries",
+                 "Total Deductions & Recoveries", "Total Recoveries", "Net Deductions"]
+    net: ["Net Pay", "Net Salary", "Net Payable", "Net Amount", "Net Pay Amount", "Take Home Pay", "Take Home", "Take Home Salary", "Net Paid Amount",
+          "Net Salary Payable", "Net Pay Payable", "Net Amount Payable", "Net Wages", "Net Payment", "Net Salary in Rs", "Net Amt", "Net Take Home",
+          "Net Salary Paid", "Total Net Pay", "Net Pay for the month"]
+    total: ["Total", "Totals", "Total Rs", "Total Amount"]
+    basic: ["Basic", "Basic Salary", "Basic Pay", "Basic Wages", "Basic + DA", "Basic & DA"]
+    rounding: ["Paise Adj", "Paise Adjustment", "Rounding Off", "Round Off", "Rounding"]
+    # headings of the table's parts; a bare "Total" belongs to the part it closes
+    half_rate: ["Actual", "Rate", "Actual Rate", "Fixed", "Standard", "Actuals", "Master", "Rate of Pay", "Salary Rate"]
+    half_earnings: ["Earnings", "Earning", "Earned", "Earnings Details", "Payments", "Additions"]
+    half_deductions: ["Deductions", "Deduction", "Deductions Details", "Recoveries"]
+    # captions that are read by nobody: they only tell that a cell is no value
+    other: ["Bank", "Bank Name", "Bank Account No", "Bank Account Number", "Bank A/c No", "Account No", "Account Number", "A/C No", "IFSC", "IFSC Code",
+            "Branch", "Branch Name", "Department", "Dept", "Location", "Region", "Grade", "Band", "Level", "Division", "Group", "Group Name", "Unit",
+            "Unit Name", "Cost Centre", "Cost Center", "Date of Birth", "DOB", "Birth Date", "Father Name", "Father's Name", "Husband Name",
+            "Gender", "Sex", "PF No", "PF Number", "EPF No", "PF Account No", "ESI No", "ESIC No", "ESI Number", "ESIC Number", "ESI A/c No",
+            "Aadhaar No", "Aadhar No", "Aadhaar Number", "Aadhar Number", "Paid Days", "Days Paid", "Days Worked", "Worked Days",
+            "Working Days", "LOP", "LOP Days", "Loss of Pay", "Days in Month", "Month Days", "Standard Days", "Payable Days", "Leave",
+            "Pay Mode", "Payment Mode", "Mode of Payment", "Payment Date", "Pay Date", "Regime Type", "Tax Regime", "Employee Type", "Category",
+            "Month", "Period", "Pay Period", "Amount", "Amount in Rs", "Amount Rs", "In Words", "Rupees",
+            "Net Pay in Words", "Net Pay (in words)", "Work Location", "Current Work Location", "Reporting Manager", "Shift", "Client Name",
+            "Site Name", "Group Date", "Group DOJ", "PF Date of Joining", "Employee Status", "Pay Scale"]
+    employer: ["Company Name", "Employer Name", "Name of Employer", "Name of the Employer", "Name of the Company", "Establishment", "Establishment Name",
+               "Name of Establishment", "Organisation", "Organization", "Firm Name", "Name of Contractor"]
+    number+employer: ["Establishment No/Name", "Company Code/Name"]
+  # an employer that is no company is known by one of these, printed above the slip's month
+  employer_words: [college, hospital, university, school, institute, institution, trust, corporation, municipality, council, board, society,
+                   department, office, foundation, mission, academy, enterprises, industries, services, agency, associates]
+  # a name never holds one of these words (a heading or a firm stood beside the caption)
+  no_name_words: [rupees, only, limited, ltd, pvt, private, bank, department, designation, salary, payslip, earnings, deductions, total, amount,
+                  number, employee, date, joining, location, branch, gross, net, basic, days, address, company, india, code, month, grade]
+  # a page is a pay slip when it shows at least slip_page_min of these six kinds of print
+  slip_page_min: 4
+  slip_page:
+    title: ["payslip", "pay slip", "salary slip", "wage slip", "wageslip", "pay sheet", "salary for the month", "slip for the month", "salary statement"]
+    net: ["net pay", "net salary", "net amount", "take home", "net payable", "net wages"]
+    deductions: ["deduction"]
+    earnings: ["earning", "gross", "basic"]
+    person: ["employee name", "employee code", "employee id", "employee no", "emp no", "emp id", "emp code", "uan", "pf no", "esi no", "esic", "workman"]
+    days: ["paid days", "days paid", "lop", "loss of pay", "worked days", "days worked", "working days", "days in month", "days in the month", "month days",
+           "payable days", "standard days", "date of joining", "joining date", "doj"]
+  month_titles: ["payslip", "pay slip", "salary slip", "wage slip", "wages", "month", "salary for", "pay period", "period", "slip for", "statement for",
+                 "salary statement"]
+  # whole titles, to know a blurred one by ("Salary fer the momth ef May-2026")
+  whole_titles: ["salary for the month of", "salary slip for the month of", "payslip for the month of", "pay slip for the month", "employee payslip for the month of",
+                 "salary statement for the month of", "wage slip for the month of", "payslip for", "salary slip for", "for the month of"]

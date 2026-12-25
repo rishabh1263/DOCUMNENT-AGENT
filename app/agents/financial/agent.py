@@ -178,6 +178,13 @@ _SCAN_SALARY_MARKERS = tuple(dict.fromkeys(
 
 
 _FIRST_PAGE_RAW: dict[str, str] = {}      # path -> the probe's raw first-page text, for the extractor (one request)
+_FIRST_PAGE_READ: dict[str, tuple] = {}   # path -> the same page's words with their places, its picture (2026-12-25)
+
+
+def _forget_first_page(path: str) -> None:
+    """A person's page is not kept once its request is answered."""
+    _FIRST_PAGE_RAW.pop(path, None)
+    _FIRST_PAGE_READ.pop(path, None)
 
 
 def _scanned_first_page(path: str) -> str | None:
@@ -185,12 +192,20 @@ def _scanned_first_page(path: str) -> str | None:
     (None when OCR is off or the read fails). The raw text is kept for the salary-slip extractor (2026-12-09: the
     page was OCR'd twice, ~25 s each on a laptop CPU)."""
     try:
-        from app.agents.itr.extract import _ocr_texts, ocr_enabled
+        from app.agents.document_agent import scan_text
+        from app.agents.itr.extract import ocr_enabled
 
         if not ocr_enabled():
             return None
-        raw = chr(10).join(_ocr_texts(path, pages=1))
+        # 2026-12-25: read as the slip reader needs it (size, level rows, upright), so page one is read once
+        from app.agents.salary_slip.extract import _page_count
+
+        page = next(iter(scan_text.iter_scanned_pages(path, document_type="SALARY_SLIP", max_pages=1, pages=[0],
+                                                      turn_few=_page_count(path) == 1)), None)
+        raw = str(page[0]) if page else ""
         _FIRST_PAGE_RAW[path] = raw
+        if page:
+            _FIRST_PAGE_READ[path] = (list(getattr(page[0], "tokens", [])), page[1].get("image"), page[1].get("wrong_way") or "")
         return re.sub(r"[^A-Z0-9-]", "", raw.upper())
     except Exception as exc:  # noqa: BLE001 - no first-page read: the later probes decide as before
         logger.debug("scanned first-page probe unavailable: %s", exc)
@@ -348,7 +363,7 @@ def _from_itr(path: str) -> FinancialResult:
 
     raw = extract_itr(path)
     detail = raw.model_dump(mode="json")
-    for key in ("pan", "name", "name_match_key"):
+    for key in ("pan", "name", "name_match_key", "verified_by", "address"):   # 2026-12-21: + verifier, address
         detail.pop(key, None)
 
     status_map = {
@@ -476,7 +491,7 @@ def _from_sale_deed(path: str) -> FinancialResult:
     )
 
 
-def _from_salary_slip(path: str) -> FinancialResult:
+def _from_salary_slip(path: str, every: bool = False) -> FinancialResult:
     """
     Route through the Salary Slip extractor.
 
@@ -487,9 +502,26 @@ def _from_salary_slip(path: str) -> FinancialResult:
     in this project.
     """
     from app.agents.salary_slip import extract_salary_slip
+
+    raw = extract_salary_slip(path, first_page=_FIRST_PAGE_RAW.pop(path, None), first_read=_FIRST_PAGE_READ.pop(path, None),
+                              every=every)
+    return _slip_result(raw)
+
+
+def _slip_behind(path: str, first_page: str | None, every: bool = False) -> FinancialResult | None:
+    """A SLIP BEHIND ANOTHER PAPER (2026-12-25, a real upload: the ID card first, three slips after it, answered
+    UNSUPPORTED). Only for a file nothing else was recognised in, and not when page one speaks of a bank statement."""
+    if first_page is None or any(re.sub(r"[^A-Z0-9-]", "", m) in first_page for m in _BANK_MARKERS):
+        return None
+    from app.agents.salary_slip.extract import slip_by_place
+
+    raw = slip_by_place(path, _FIRST_PAGE_READ.get(path), most=None if every else 2, every=every)
+    return _slip_result(raw) if raw is not None else None
+
+
+def _slip_result(raw) -> FinancialResult:
     from app.agents.salary_slip.schemas import SalarySlipStatus
 
-    raw = extract_salary_slip(path, first_page=_FIRST_PAGE_RAW.pop(path, None))
     detail = raw.model_dump(mode="json")
     for key in ("employee_name", "employer_name", "gross_earnings", "net_pay"):
         detail.pop(key, None)
@@ -507,6 +539,10 @@ def _from_salary_slip(path: str) -> FinancialResult:
         note = "gross earnings, deductions or net pay could not all be read; treat as unverified"
     elif verified is False:
         note = "net pay does not equal gross earnings minus deductions"
+    if verified and raw.several_people:
+        verified, note = None, "the slips in this file name more than one person"
+    elif verified and not raw.employee_name:                  # right figures of nobody in particular: a person looks
+        verified, note = None, "the figures add up, but no employee name was found on the slip"
 
     return FinancialResult(
         document_type=FinancialDocumentType.SALARY_SLIP,
@@ -533,12 +569,12 @@ def _from_salary_slip(path: str) -> FinancialResult:
 
 
 def process_financial_document(
-    path: str, document_type: FinancialDocumentType | None = None
+    path: str, document_type: FinancialDocumentType | None = None, every: bool = False
 ) -> FinancialResult:
     """
     Route a financial document to its extractor and normalise the result.
 
-    `document_type` is an optional hint; detection is automatic.
+    `document_type` is an optional hint; detection is automatic. `every`: of a file of salary slips, read them all.
     """
     started = time.perf_counter()
 
@@ -562,9 +598,16 @@ def process_financial_document(
     # A SCANNED SALARY SLIP likewise (2026-12-09, DEF-A): the SAME first-page read decides ITR first, then salary slip
     # -- one OCR pass for both probes, before the slow bank-statement OCR.
     if kind is FinancialDocumentType.UNKNOWN and _looks_like_pdf(path):
-        scanned = _scanned_kind(_scanned_first_page(path))
+        first_page = _scanned_first_page(path)
+        scanned = _scanned_kind(first_page)
         if scanned is not None:
             kind, confidence = scanned, 0.5
+        else:
+            behind = _slip_behind(path, first_page, every)
+            if behind is not None:
+                _forget_first_page(path)
+                behind.processing_ms = round((time.perf_counter() - started) * 1000, 2)
+                return behind
 
     if kind is FinancialDocumentType.UNKNOWN and _looks_like_pdf(path):
         probe = _from_bank_statement(path)
@@ -600,6 +643,7 @@ def process_financial_document(
             return deed_probe
 
     if kind is FinancialDocumentType.UNKNOWN:
+        _forget_first_page(path)
         return FinancialResult(
             document_type=FinancialDocumentType.UNKNOWN,
             status=FinancialStatus.UNSUPPORTED,
@@ -632,7 +676,8 @@ def process_financial_document(
         FinancialDocumentType.SALE_DEED: _from_sale_deed,
     }
 
-    result = handlers[kind](path)
+    result = _from_salary_slip(path, every) if kind is FinancialDocumentType.SALARY_SLIP and every else handlers[kind](path)
+    _forget_first_page(path)
     if document_type is None:
         result.warnings.append(
             f"classified as {kind.value} (confidence {confidence})"

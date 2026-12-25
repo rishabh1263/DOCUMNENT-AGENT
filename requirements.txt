@@ -9,6 +9,8 @@ PyJWT>=2.10,<3
 cryptography>=44,<47
 # OCR and documents
 rapidocr-onnxruntime==1.4.4
+# only its PP-OCRv6 small recogniser is used (salary slips); without it the PP-OCRv4 one reads them
+rapidocr==3.10.0
 onnxruntime>=1.19,<2
 opencv-python-headless>=4.8,<6
 numpy>=1.26,<3

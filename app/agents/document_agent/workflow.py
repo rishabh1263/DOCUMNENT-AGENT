@@ -1544,6 +1544,8 @@ def _identity_response(
             ],
         )
 
+    _two_documents_not_the_wrong_one(verification, recognition_result)
+
     if operation == "VERIFY":
         verify_payload = _serialise_identity_verification(verification)
         verify_status = _identity_status(verification=verification, extraction=None)
@@ -1565,6 +1567,13 @@ def _identity_response(
             verify_payload["checks"] = {**(verify_payload.get("checks") or {}),
                                         **{_DOWNGRADE_CHECKS[c]: "FAIL" for c in downgrade if c in _DOWNGRADE_CHECKS}}
             verify_status = "REVIEW"
+        elif (MULTIPLE_DOCUMENTS_IN_IMAGE in downgrade and verify_payload.get("status") == "REVIEW"
+                and MULTIPLE_DOCUMENTS_IN_IMAGE not in (verify_payload.get("reason_codes") or [])):
+            # in review for something else already: the second document is still named
+            verify_payload["reason_codes"] = list(verify_payload.get("reason_codes") or []) + [
+                MULTIPLE_DOCUMENTS_IN_IMAGE]
+            verify_payload["checks"] = {**(verify_payload.get("checks") or {}),
+                                        _DOWNGRADE_CHECKS[MULTIPLE_DOCUMENTS_IN_IMAGE]: "FAIL"}
         if (_multiple_documents(recognition_result) and verify_payload.get("status") != "FAIL"
                 and _multiple_documents_verdict(str(verify_payload.get("status"))) == "FAIL"):
             verify_payload["status"] = "FAIL"
@@ -1796,8 +1805,8 @@ def _identity_response(
         ]
     # TWO DOCUMENTS IN ONE PHOTO (hard negative test 2026-12-01): another identity document's own identifier is on
     # the page, so the fields may be mixed between two people -- never a pass; the photo of one document is asked.
-    # owner 2026-12-14: a slot holds ONE document -- PAN + anything else in the PAN slot, DL + PAN in the DL slot ->
-    # REJECTED, not REVIEW, whatever the fields read (DOCUMENT_MULTIPLE_DOCUMENTS_VERDICT=REVIEW restores the old way)
+    # a slot holds ONE document -- PAN + anything else in the PAN slot, DL + PAN in the DL slot -> REVIEW whatever the
+    # fields read (owner 2026-12-23; DOCUMENT_MULTIPLE_DOCUMENTS_VERDICT=FAIL rejects, the rule of 2026-12-14)
     if ruled_status != "FAIL" and _multiple_documents(recognition_result):
         ruled_status = _multiple_documents_verdict(ruled_status)
         ruled_codes = list(ruled_codes) + [MULTIPLE_DOCUMENTS_IN_IMAGE]
@@ -1970,6 +1979,8 @@ def _final_policy(envelope: Any, requested_class: str | None) -> Any:
         return envelope
     ver = envelope.get("verification") or {}
     codes = list(ver.get("reason_codes") or [])
+    if status == "REVIEW" and MULTIPLE_DOCUMENTS_IN_IMAGE in codes:                 # two documents: a person looks
+        return envelope
     errors = [str(e.get("code")) for e in envelope.get("errors") or [] if isinstance(e, dict)]
     unreadable = (set(codes) | set(errors)) & _UNREADABLE_CODES
     cut = set(codes) & _CUT_CODES
@@ -2004,6 +2015,8 @@ def _retake_policy(status: str, codes: list, detail: dict, quality_report: Any) 
     card cut off (PARTIALLY_CROPPED) with a required value missing. PASS and FAIL are never changed."""
     if str(status).upper() != "REVIEW":
         return status, codes, detail
+    if MULTIPLE_DOCUMENTS_IN_IMAGE in (codes or []):            # two documents: a person looks, whatever the photo
+        return status, codes, detail
     if (os.getenv("DOCUMENT_RETAKE_IS_REJECT", "true") or "true").strip().lower() in {"false", "0", "no", "off"}:
         return status, codes, detail
     if quality_report is None or not getattr(quality_report, "analysed", False):
@@ -2034,11 +2047,12 @@ def _defer_scanned_statement_ocr() -> bool:
 
 
 def _multiple_documents_verdict(current: str) -> str:
-    """The verdict for a photo / PDF holding another document besides the slot's own: FAIL (REJECTED, the default,
-    owner 2026-12-14) or REVIEW (env DOCUMENT_MULTIPLE_DOCUMENTS_VERDICT=REVIEW). Never better than `current`."""
-    wanted = (os.getenv("DOCUMENT_MULTIPLE_DOCUMENTS_VERDICT", "FAIL") or "FAIL").strip().upper()
+    """The verdict for a photo / PDF holding another document besides the slot's own: REVIEW (the default, owner
+    2026-12-23: any two documents in one slot -> a person looks; it was FAIL from 2026-12-14) or FAIL (env
+    DOCUMENT_MULTIPLE_DOCUMENTS_VERDICT=FAIL: REJECTED). Never better than `current`."""
+    wanted = (os.getenv("DOCUMENT_MULTIPLE_DOCUMENTS_VERDICT", "REVIEW") or "REVIEW").strip().upper()
     if wanted not in {"FAIL", "REVIEW"}:
-        wanted = "FAIL"
+        wanted = "REVIEW"
     return "FAIL" if "FAIL" in (wanted, str(current).upper()) else "REVIEW"
 IDENTIFIER_REPAIRED = "IDENTIFIER_REPAIRED"
 
@@ -2102,6 +2116,22 @@ def _captioned_blank(result: Any) -> list[str]:
         if str(w).startswith("caption_without_value="):
             return [f for f in str(w).split("=", 1)[1].split(",") if f]
     return []
+
+
+def _two_documents_not_the_wrong_one(verification: Any, result: Any) -> None:
+    """A DL slot given a DL and a PAN in one photo, the PAN the clearer one: it was REJECTED as "not a licence". Two
+    documents are on the page, so a person looks (owner 2026-12-23) -- the mismatch becomes
+    MULTIPLE_DOCUMENTS_IN_IMAGE. One document of the wrong type stays a rejection."""
+    codes = list(getattr(verification, "reason_codes", None) or [])
+    wrong = {"DOC_CLASS_MISMATCH", "DOC_TYPE_MISMATCH", DOCUMENT_TYPE_MISMATCH} & set(codes)
+    if getattr(verification, "status", None) != "FAIL" or not wrong or not _multiple_documents(result):
+        return
+    if _type_value(getattr(result, "document_type", None)) in {"UNKNOWN", "None", ""}:
+        return
+    if _multiple_documents_verdict("REVIEW") != "REVIEW":
+        return
+    verification.status = "REVIEW"
+    verification.reason_codes = [c for c in codes if c not in wrong] + [MULTIPLE_DOCUMENTS_IN_IMAGE]
 
 
 def _multiple_documents(result: Any) -> list[str]:
@@ -3016,7 +3046,13 @@ def _process_pdf(
                             from app.agents.document_agent import orient as _orient
                             from app.agents.document_agent.ocr import get_engine as _get_engine
 
-                            page_turned = bool(_orient.upright(page_image, _get_engine())[1].turned)
+                            # 2026-12-21 (PAN latency): a COMPLETE plain read whose own boxes show a clearly upright
+                            # page needs no second detection to say so
+                            if (_orient.lazy() and plain_complete and recognition.image is not None
+                                    and _orient.clearly_upright(recognition.image, recognition.tokens, _get_engine())):
+                                page_turned = False
+                            else:
+                                page_turned = bool(_orient.upright(page_image, _get_engine())[1].turned)
                         except Exception:  # noqa: BLE001 - no orientation evidence: as rendered
                             page_turned = False
                         if page_turned or not plain_complete:
@@ -3310,7 +3346,9 @@ async def process_document(
         file_bytes=file_bytes, filename=filename, operation=operation, requested_class=requested_class,
         request_id=request_id, include_detail=include_detail, include_signals=include_signals)
     try:
-        wanted = str(requested_class or "").strip().upper()
+        # the class asked for, else the one the first read FOUND (2026-12-18: a tilted PAN sent without a document
+        # type skipped this retry and stayed REVIEW "photo / signature missing")
+        wanted = str(requested_class or (out.get("document") or {}).get("type") or "").strip().upper()
         codes = set((out.get("verification") or {}).get("reason_codes") or [])
         if (file_bytes[:5] == b"%PDF-" and wanted in _ID_CARD_CLASSES and out.get("status") != "SUCCESS"
                 and not (codes & _PDF_RETRY_NEVER)
@@ -3333,7 +3371,9 @@ async def process_document(
         # once more with the card found by the text detector and cut out of the FULL-RESOLUTION photo (shrunk whole,
         # a card at a fifth of the width was unreadable). Kept only when it is SUCCESS -- a card that passes today is
         # never read differently. Not for a page with several documents or the wrong document.
-        wanted = str(requested_class or "").strip().upper()
+        # the class asked for, else the one the first read FOUND (2026-12-18: a tilted PAN sent without a document
+        # type skipped this retry and stayed REVIEW "photo / signature missing")
+        wanted = str(requested_class or (out.get("document") or {}).get("type") or "").strip().upper()
         codes = set((out.get("verification") or {}).get("reason_codes") or [])
         if (file_bytes[:5] != b"%PDF-" and wanted in _ID_CARD_CLASSES and out.get("status") != "SUCCESS"
                 and not (codes & _PDF_RETRY_NEVER)):
@@ -3360,4 +3400,38 @@ async def process_document(
                     return again
     except Exception:  # noqa: BLE001 - the first answer stands
         logger.debug("card locate retry failed", exc_info=True)
+    try:
+        # A TILTED PHOTO (2026-12-17, deskew.py): a card held at 30-40 degrees read every field but its signature strip
+        # fell beside the card -> REVIEW "signature missing". A photo whose read is still not SUCCESS is levelled
+        # (turns that are not a multiple of 90 degrees; orient.py does the rest) and read once more -- kept only when
+        # it is SUCCESS. Not for a page with several documents or the wrong document.
+        # the class asked for, else the one the first read FOUND (2026-12-18: a tilted PAN sent without a document
+        # type skipped this retry and stayed REVIEW "photo / signature missing")
+        wanted = str(requested_class or (out.get("document") or {}).get("type") or "").strip().upper()
+        codes = set((out.get("verification") or {}).get("reason_codes") or [])
+        if (file_bytes[:5] != b"%PDF-" and wanted in _ID_CARD_CLASSES and out.get("status") != "SUCCESS"
+                and not (codes & _PDF_RETRY_NEVER)):
+            import io
+
+            from PIL import Image, ImageOps
+
+            from app.agents.document_agent import deskew
+            from app.agents.document_agent.ocr import get_engine as _get_engine
+
+            picture = ImageOps.exif_transpose(Image.open(io.BytesIO(file_bytes))).convert("RGB")
+            rotation = deskew.estimate(picture, _get_engine())
+            if rotation is not None:
+                buf = io.BytesIO()
+                deskew.straighten(picture, rotation).save(buf, "PNG")
+                again = await _process_document_once(
+                    file_bytes=buf.getvalue(), filename=(Path(filename or "photo").stem + ".png"), operation=operation,
+                    requested_class=requested_class, request_id=request_id, include_detail=include_detail,
+                    include_signals=include_signals)
+                if again.get("status") == "SUCCESS":
+                    logger.info("document levelled (%.1f deg) and read again: %s -> SUCCESS request_id=%s",
+                                rotation, out.get("status"), request_id)
+                    again.setdefault("processing", {})["deskewed_degrees"] = round(rotation, 1)
+                    return again
+    except Exception:  # noqa: BLE001 - the first answer stands
+        logger.debug("deskew retry failed", exc_info=True)
     return out

@@ -12,7 +12,7 @@ import re
 
 from app.agents.document_agent.schemas import DocumentType, OCRToken
 from app.agents.document_agent.validate import PAN_HOLDER_CHARS
-from app.core.text_match import fuzzy_contains
+from app.core.text_match import approx_contains, fuzzy_contains
 
 # Full-strength markers plus the DEGRADED variants actually observed on a
 # corpus of 76 real customer PAN images. Photocopies and phone photos of
@@ -166,7 +166,64 @@ def _aadhaar_number_on_page(tokens: list[OCRToken]) -> bool:
     return False
 
 
+_SECOND_CACHE: dict = {}
+
+
+def _second_config() -> dict:
+    """<app>/config/second_document.yaml, read once per file change; {} when absent (numbers alone then decide)."""
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[2] / "config" / "second_document.yaml"
+    try:
+        mtime = path.stat().st_mtime
+        if _SECOND_CACHE.get("mtime") != mtime:
+            import yaml
+
+            _SECOND_CACHE.update(mtime=mtime, config=yaml.safe_load(path.read_text(encoding="utf-8")) or {})
+        return _SECOND_CACHE["config"] if _SECOND_CACHE["config"].get("enabled", True) else {}
+    except Exception:  # noqa: BLE001 - classification never fails on a config problem
+        return {}
+
+
+def _printed_documents(tokens: list[OCRToken], doc_type: DocumentType | None) -> list[str]:
+    """The OTHER documents this page names by what is printed on them (owner 2026-12-23: any two documents in one slot
+    -> REVIEW; a PAN with an Aadhaar whose number was covered was not seen as two). Rules: second_document.yaml."""
+    config = _second_config()
+    own = getattr(doc_type, "value", None)
+    compact = re.sub(r"[^A-Z0-9]", "", " ".join(t.text for t in tokens).upper())
+    ends = {re.split(r"[^A-Z]+", t.text.upper().strip(" .:"))[-1] for t in tokens}
+    year_lines = [m.group(1) for t in tokens
+                  for m in [re.fullmatch(r"([A-Z]{6,})(?:19|20)\d{2}", re.sub(r"[^A-Z0-9]", "", t.text.upper()))] if m]
+    out = []
+    # A PAGE OF UNKNOWN TYPE MAY BE THE SLOT'S OWN CARD (the back of a licence prints "Driving Licence"): it is never
+    # called another PAN / voter / licence / passport by its captions; one that is readable is classified as that type
+    own_cards = {t.value for t in _MASTHEADS} if doc_type in (DocumentType.UNKNOWN, None) else set()
+    for name, rule in (config.get("documents") or {}).items():
+        if name == own or name in own_cards or own in (rule.get("ignore_on") or []) or any(w in compact for w in rule.get("unless") or []):
+            continue
+        score = sum(float(w) for marker, w in (rule.get("text") or {}).items() if marker in compact)
+        score += sum(float(w) for marker, w in (rule.get("line") or {}).items() if marker in ends)
+        score += sum(float(w) for marker, w in (rule.get("year_line") or {}).items()
+                     if any(approx_contains(marker, line, 2) for line in year_lines))
+        if score >= float(config.get("needed", 1.0)):
+            out.append(str(name))
+    wordy = (config.get("wordy_page") or {}).get(own) or {}
+    if not out and wordy and len(compact) > int(wordy.get("more_than", 10 ** 9)) \
+            and not any(w in compact for w in wordy.get("unless") or []):
+        out.append("OTHER_DOCUMENT")
+    return out
+
+
 def other_documents(tokens: list[OCRToken], doc_type: DocumentType) -> list[str]:
+    """Every OTHER document on this page: by its own number (_numbered_documents), or by what is printed on it
+    (_printed_documents). A page of UNKNOWN type is judged by both too: it may be page 2 of a card's PDF."""
+    if not tokens:
+        return []
+    found = _numbered_documents(tokens, doc_type)
+    return found + [name for name in _printed_documents(tokens, doc_type) if name not in found]
+
+
+def _numbered_documents(tokens: list[OCRToken], doc_type: DocumentType) -> list[str]:
     """The OTHER identity documents whose own identifier is printed on this page: a PAN number on a licence, a
     licence number on a PAN, an EPIC, a passport MRZ. Only structural identifiers count -- never a caption -- so a
     single card does not report itself; [] when the page holds one document."""
@@ -297,7 +354,10 @@ def classify(tokens: list[OCRToken]) -> tuple[DocumentType, float]:
     # (0.30) on every ITR -- the demo bank statement, the demo salary slip and
     # an ITR all classified as PAN (2026-10-05). A PAN card carries none of
     # the markers below; two of them on one page say it is not a card.
-    if sum(1 for marker in _FINANCIAL_MARKERS if marker in compact) >= 2:
+    # ... unless the card itself is there too, beside the statement (its whole masthead, 2026-12-23): two documents
+    masthead = _second_config().get("pan_card_masthead") or []
+    card_too = bool(masthead) and all(m in compact for m in masthead) and "ASSESSMENTYEAR" not in compact
+    if sum(1 for marker in _FINANCIAL_MARKERS if marker in compact) >= 2 and not card_too:
         pan_score = 0.0
 
     best = max(pan_score, dl_score, voter_score, passport_score)

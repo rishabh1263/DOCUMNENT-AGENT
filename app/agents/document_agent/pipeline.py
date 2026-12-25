@@ -285,7 +285,12 @@ def _still_merged(spaced: str, field_name: str, raw: dict) -> bool:
     """Whether a sibling split left a long word that is not itself a word another name field printed."""
     vocab = {w for name in NAME_FIELDS if name != field_name
              for w in str((raw.get(name) or (None,))[0] or "").upper().split()}
-    return any(len(w) >= SUSPICIOUS_WORD_LEN and w not in vocab for w in spaced.split())
+    words = spaced.split()
+    # a long word BETWEEN two of the card's own words is that person's own name, not a merge (2026-12-22, real PAN:
+    # "MAHESHBHAI RAMANBHAI SHAH" beside the holder "SHAH AMIT MAHESHBHAI" was thrown back as still merged)
+    return any(len(w) >= SUSPICIOUS_WORD_LEN and w not in vocab
+               and not (0 < i < len(words) - 1 and words[i - 1] in vocab and words[i + 1] in vocab)
+               for i, w in enumerate(words))
 
 
 def _split_by_card_words(value: str, field_name: str, raw: dict) -> str | None:
@@ -312,6 +317,23 @@ def _split_by_card_words(value: str, field_name: str, raw: dict) -> str | None:
                         best[i] = cand
         if len(word) in best:
             return best[len(word)]
+        # ONE UNKNOWN WORD IN THE MIDDLE (2026-12-22, real PAN: father "MAHESHBHAIRAMANBHAISHAH" beside the holder
+        # "SHAH AMIT MAHESHBHAI" -- the father's own first name between two of the card's words): the card's words at
+        # both ends, one part of 3+ letters between them; the longest known ends win; tried
+        # BEFORE one unknown end, which would leave the middle word glued to the known end
+        best_middle = None
+        for a in range(2, len(word) - 4):
+            head = split_known(word[:a])
+            if not head:
+                continue
+            for b in range(len(word) - 2, a + 2, -1):
+                tail = split_known(word[b:])
+                if tail and b - a >= 3:
+                    known = a + (len(word) - b)
+                    if best_middle is None or known > best_middle[0]:
+                        best_middle = (known, head + [word[a:b]] + tail)
+        if best_middle is not None:
+            return best_middle[1]
         # ONE first name the card does not repeat ("RAMESH" + the shared surname "SHARMA"): a single unknown part of
         # 3+ letters at the start or the end, the rest entirely the card's own words
         for cut in range(3, len(word) - 1):
@@ -389,6 +411,44 @@ def _build_field(
             else None
         ),
     )
+
+
+def _quad_tilt(tokens: list) -> float | None:
+    """The card's tilt in degrees from the OCR quads (PIL convention: image.rotate(tilt) levels it): the median angle
+    of the long lines when at least 3 agree (70% within 6 degrees); None when unsure or under 10 degrees."""
+    long_lines = [t for t in tokens or [] if getattr(t, "quad_angle", None) is not None
+                  and getattr(t, "quad_len", 0) >= 2.5 * max(1.0, getattr(t, "quad_thick", 0))]
+    if len(long_lines) < 3:
+        return None
+    angles = sorted(t.quad_angle for t in long_lines)
+    tilt = angles[len(angles) // 2]
+    if abs(tilt) < 10 or sum(abs(a - tilt) <= 6 for a in angles) < 0.7 * len(angles):
+        return None
+    return tilt
+
+
+def _level_tokens(tokens: list) -> list:
+    """Copies of the tokens with a tilted card's lines turned level about the origin -- for the field extractor's line
+    order only (_quad_tilt decides); otherwise the tokens come back as they are."""
+    import math
+
+    if (os.getenv("DOCUMENT_LEVEL_TOKENS", "true") or "true").strip().lower() in {"0", "false", "no", "off"}:
+        return tokens
+    tilt = _quad_tilt(tokens)
+    if tilt is None:
+        return tokens
+    c, s = math.cos(math.radians(-tilt)), math.sin(math.radians(-tilt))
+    level = []
+    for t in tokens:
+        cx, cy = t.cx, t.cy
+        nx, ny = cx * c - cy * s, cx * s + cy * c
+        width = getattr(t, "quad_len", None) or (t.x1 - t.x0)
+        height = getattr(t, "quad_thick", None) or (t.y1 - t.y0)
+        if getattr(t, "quad_angle", None) is None:
+            width, height = t.x1 - t.x0, t.y1 - t.y0
+        level.append(t.model_copy(update={"x0": nx - width / 2, "x1": nx + width / 2,
+                                          "y0": ny - height / 2, "y1": ny + height / 2}))
+    return level
 
 
 def extract_from_tokens(
@@ -486,7 +546,7 @@ def extract_from_tokens(
     from app.agents.verification.basic import _card_tokens
 
     field_tokens = _card_tokens(field_tokens)
-    raw = extractor(field_tokens)
+    raw = extractor(_level_tokens(field_tokens))
     if doc_type is DocumentType.PASSPORT and (raw.get("page") or (None,))[0] == "ADDRESS":
         spec = PASSPORT_ADDRESS_SPEC                 # the passport's address page: its own fields
     extraction_ms = (time.perf_counter() - t0) * 1000
@@ -595,6 +655,15 @@ def extract_from_tokens(
                         raw[field_name] = (final, token)
                     elif field_name in sibling_fallback:
                         raw[field_name] = sibling_fallback[field_name]
+                # AGAIN WITH THE NAMES TESSERACT SPACED (2026-12-21, real PAN read at 1024 px: holder "RAHULKUMARVERMA",
+                # father "KUMARVERMA" -- the holder was split against the still-merged father, then Tesseract spaced
+                # the father; the holder is now split by the father's spaced words)
+                for field_name in sorted(NAME_FIELDS, key=lambda n: (n == "name", n)):
+                    value, token = raw.get(field_name, (None, None))
+                    if value and token is not None and _still_merged(str(value), field_name, raw):
+                        again = _split_by_card_words(str(value), field_name, raw)
+                        if again and not _still_merged(again, field_name, raw):
+                            raw[field_name] = (again, token)
 
             except Exception as exc:
                 # Name spacing is an enhancement. Never fail the document
@@ -1838,9 +1907,10 @@ def recognise(
     # it as if it had been uploaded straight. Only for card photos (`rotate`): a PDF page is upright by
     # construction. No clear evidence -> the image is left exactly as it came.
     orientation = None
-    if rotate:
-        from app.agents.document_agent import orient
+    from app.agents.document_agent import orient
 
+    lazy_orient = rotate and orient.lazy()
+    if rotate and not lazy_orient:
         image, orientation = orient.upright(image, engine)
 
     # WHAT IS WRONG WITH THE IMAGE, measured once, before any OCR.
@@ -1851,9 +1921,13 @@ def recognise(
     # few milliseconds of OpenCV on an image already in memory, against an
     # OCR pass that costs one to two seconds, so it pays for itself the
     # first time it lets one be skipped.
-    report = quality.analyse(image)
-    if not report.analysed:
-        logger.debug("Image quality analysis unavailable; using legacy passes")
+    # MEASURED WHILE THE FIRST PASS READS (2026-12-21, PAN latency): the report is first needed after that pass
+    # (recovery choice, explanations), and ~80 ms of OpenCV ran before every read. Same image, same report.
+    from concurrent.futures import ThreadPoolExecutor as _Pool
+
+    _quality_pool = _Pool(max_workers=1)
+    _quality_future = _quality_pool.submit(quality.analyse, image)
+    _quality_pool.shutdown(wait=False)
 
     standard_image = preprocess.ocr_ready(image)
     settled = False                       # `final` said no further pass can change the answer
@@ -1861,6 +1935,21 @@ def recognise(
     # the page is settled (another card than the one asked for, or an external-only document) its names are
     # never used and the re-spacing is skipped too.
     current = attempt("standard", standard_image)
+    report = _quality_future.result()
+    if not report.analysed:
+        logger.debug("Image quality analysis unavailable; using legacy passes")
+    # ORIENTATION FROM THE FIRST PASS (2026-12-21, PAN latency): the up-front check above ran its own detection on
+    # every card; now the first pass's boxes settle a clearly upright card (~8 ms) and only anything else pays for
+    # orient.upright -- the same decision as before; a turned card is read again turned, the first read dropped.
+    if lazy_orient and not orient.clearly_upright(standard_image, current.tokens if current is not None else [],
+                                                  engine):
+        turned_image, orientation = orient.upright(image, engine)
+        if orientation.turned:
+            image = turned_image
+            report = quality.analyse(image)
+            standard_image = preprocess.ocr_ready(image)
+            attempts.clear()
+            current = attempt("standard", standard_image)
     if final is not None and current is not None and final(current):
         escalate = rotate = False
         settled = True
@@ -2070,6 +2159,89 @@ def recognise(
                         and _quality(candidate.result) >= _quality(current.result))):
                 current = candidate
 
+    # LEVEL THE READ THAT WON (2026-12-21, a real PAN at ~55 degrees, small in the frame): the first pass read nothing,
+    # 'flatten' cut the card out but left it diagonal, and its diagonal boxes put the father's name first. The image
+    # that read sideways / diagonally is levelled (deskew.estimate: any tilt; orient.upright: the quarter / half
+    # turn) and read once more. Outside the retry budget: it only runs for such a read and only corrects it.
+    if (not legacy_mode and escalate and not settled and rotate and current is not None
+            and _looks_rotated(current.tokens) and current.image is not None):
+        try:
+            from app.agents.document_agent import deskew as _deskew
+
+            source_image = current.image
+            rotation = _deskew.estimate(source_image, engine)
+            levelled = _deskew.straighten(source_image, rotation) if rotation is not None else source_image
+            levelled, turned = orient.upright(levelled, engine)
+            if rotation is not None or turned.turned:
+                candidate = attempt("level", preprocess.standard(levelled))
+                if (candidate is not None and not _looks_rotated(candidate.tokens)
+                        and _quality(candidate.result) >= _quality(current.result)):
+                    current = candidate
+        except Exception:  # noqa: BLE001 - a failed recovery costs only itself
+            logger.warning("Recovery pass 'level' failed", exc_info=True)
+
+    # A TILTED CARD WITH MERGED NAMES (2026-12-22, dev synthetic PAN at ~10 degrees: "SANJAYGUPTA" / "VIJAYGUPTA"):
+    # the read is complete, so no geometry retry ran; a tilted line also defeats the Tesseract re-spacing. When a name
+    # still holds a merged word, the tilt is measured and a levelled copy read once more (only such cards pay); the level
+    # read is kept when it reads the same letters -- measured: Tesseract split both names on the level line, none on the
+    # tilted one.
+    level_pick = None
+
+    def _looks_tilted(tokens) -> bool:
+        """A tilt read from the boxes alone (no detection): on a tilted line a long box grows taller by its width x
+        tan(tilt); short words keep the text height. Median (height - text height) / width of the long boxes >= tan 5."""
+        boxes = [(t.x1 - t.x0, t.y1 - t.y0) for t in tokens or [] if (t.x1 - t.x0) > 0 and (t.y1 - t.y0) > 0]
+        short = sorted(h for w, h in boxes if w < 2.5 * h)
+        if len(short) < 2:
+            return False
+        text_h = short[len(short) // 2]
+        slopes = sorted((h - text_h) / w for w, h in boxes if w >= 4 * text_h)
+        return len(slopes) >= 3 and slopes[len(slopes) // 2] >= 0.087
+
+    def _merged_names(candidate) -> int:
+        return sum(1 for n in ("name", "father_name") if _has_merged_word(candidate.result.value(n)))
+
+    if (not legacy_mode and escalate and not settled and current is not None and current.image is not None
+            and "level_tilt" not in {w.split("=", 1)[1] for a in attempts for w in a.result.warnings
+                                      if w.startswith("ocr_pass=")}
+            and (os.getenv("DOCUMENT_LEVEL_TILT", "true") or "true").strip().lower() not in {"0", "false", "no", "off"}
+            and _merged_names(current) and _looks_tilted(current.tokens)):
+        try:
+            from app.agents.document_agent import deskew as _deskew
+
+            tilt = _deskew.estimate(current.image, engine)
+            if tilt is not None:
+                candidate = attempt("level_tilt", preprocess.standard(_deskew.straighten(current.image, tilt)))
+                # the SAME letters read from a level line: the Tesseract re-spacing at the end can now split them
+                # (it cannot on a tilted line); a read that changed any letter is not taken
+                letters = lambda c, n: re.sub(r"[^A-Z]", "", str(c.result.value(n) or "").upper())  # noqa: E731
+                if (candidate is not None and _quality(candidate.result) >= _quality(current.result)
+                        and all(letters(candidate, n) == letters(current, n) for n in ("name", "father_name"))):
+                    current = level_pick = candidate
+        except Exception:  # noqa: BLE001 - a failed recovery costs only itself
+            logger.warning("Recovery pass 'level_tilt' failed", exc_info=True)
+
+    # A CARD TURNED 20+ DEGREES (2026-12-22): RapidOCR reads such lines unevenly -- at ~45 degrees it skipped the
+    # holder's name line and the father's name became the holder's, VERIFIED. The tilt is known from the quads, so a
+    # level copy is read ONCE (no detection search; only such cards pay); the level read wins any tie.
+    if (not legacy_mode and current is not None and current.image is not None
+            and "level_quad" not in {w.split("=", 1)[1] for a in attempts for w in a.result.warnings
+                                     if w.startswith("ocr_pass=")}
+            and (os.getenv("DOCUMENT_LEVEL_QUAD", "true") or "true").strip().lower() not in {"0", "false", "no", "off"}):
+        quad_tilt = _quad_tilt(current.tokens)
+        if quad_tilt is not None and abs(quad_tilt) >= 20:
+            try:
+                from app.agents.document_agent import deskew as _deskew
+
+                level_image = _deskew.straighten(current.image, quad_tilt)
+                candidate = attempt("level_quad", preprocess.standard(level_image))
+                if candidate is not None and _quality(candidate.result) >= _quality(current.result):
+                    # the element checks (photo, signature) look at the SAME level card the fields came from
+                    candidate.source = level_image
+                    current = level_pick = candidate
+            except Exception:  # noqa: BLE001 - a failed recovery costs only itself
+                logger.warning("Recovery pass 'level_quad' failed", exc_info=True)
+
     # A SMALL CARD IN A BIG PHOTO (2026-11-27, real licences; app/config/ocr_small_card.yaml): even when the pass
     # looks complete, the block its fields came from is cut from the ORIGINAL upload and read once at the OCR size.
     # The re-read wins any tie -- the same fields read from ~4x the pixels -- and loses to a pass that read more.
@@ -2096,6 +2268,9 @@ def recognise(
     contenders = [a for a in attempts if not _filler(a)] or attempts
     best = max(contenders, key=lambda candidate: (_quality(candidate.result),
                                                   not _looks_rotated(candidate.tokens)))
+    # the level read of a tilted card wins a tie: the same letters, and its names can be re-spaced (2026-12-22)
+    if level_pick is not None and _quality(level_pick.result) >= _quality(best.result):
+        best = level_pick
     if preferred is not None and _quality(preferred.result) >= _quality(best.result):
         best = preferred
 
@@ -2113,6 +2288,15 @@ def recognise(
                 if warning.startswith(("screen_recapture=", "multiple_documents=")) \
                         and warning not in best.result.warnings:
                     best.result.warnings.append(warning)
+
+    # NAMES ARE NEVER PUBLISHED FROM A SIDEWAYS / DIAGONAL READ (2026-12-21): its reading order is not the card's
+    # (the father's name came first on a real tilted PAN and was VERIFIED as the holder's). Dropped -> REVIEW.
+    if rotate and _looks_rotated(best.tokens):
+        dropped = [n for n in NAME_FIELDS if n in (best.result.fields or {})]
+        for n in dropped:
+            best.result.fields.pop(n, None)
+        if dropped:
+            best.result.warnings.append("names_not_trusted=text_not_level")
 
     best.ocr_ms = cumulative_ocr_ms
     best.passes = telemetry["ocr_passes"]

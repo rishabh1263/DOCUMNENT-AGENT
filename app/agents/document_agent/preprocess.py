@@ -296,6 +296,16 @@ def locate_content(img: Image.Image) -> tuple[int, int, int, int] | None:
         if float((grey > 200).mean()) < 0.5:
             return None
         _, ink = cv2.threshold(grey, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+        # A PHOTO, NOT A SCANNED SHEET (2026-12-21): a large dark region touching the picture's edge (floor, desk,
+        # hand) -- the card's light header was taken for paper and cut away. Read the whole picture.
+        dark = (grey < 90).astype(np.uint8)
+        n_dark, _dl, dstats, _ = cv2.connectedComponentsWithStats(dark, 8)
+        h_s, w_s = grey.shape[:2]
+        for i in range(1, n_dark):
+            x, y, w, h, area = dstats[i]
+            touches = x <= 1 or y <= 1 or x + w >= w_s - 1 or y + h >= h_s - 1
+            if touches and area >= 0.05 * h_s * w_s:
+                return None
         kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (max(3, small.shape[1] // 40),) * 2)
         regions = cv2.morphologyEx(ink, cv2.MORPH_CLOSE, kernel)
         count, _labels, stats, _ = cv2.connectedComponentsWithStats(regions, 8)

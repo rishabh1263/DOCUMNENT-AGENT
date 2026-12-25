@@ -537,6 +537,71 @@ def _printed(token) -> bool:
     return bool(_VALUE_LINE.search(text.upper()) or _PRINT_WORDS.search(re.sub(r"[^A-Z]", "", text.upper())))
 
 
+def _covered_patches(rgb, *, flat_std=3.0, min_w=0.10, min_h=0.04, min_fill=0.80, min_step=18.0, min_sides=3,
+                     work_width=480) -> list:
+    """Flat, filled, axis-aligned rectangles with a clear step on >= 3 sides: a sticker / white or black box laid
+    over the card (2026-12-21, real PANs with the signature covered). Boxes (x, y, w, h) in image pixels."""
+    import cv2
+    import numpy as np
+
+    h0, w0 = rgb.shape[:2]
+    scale = work_width / float(w0) if w0 > work_width else 1.0
+    img = cv2.resize(rgb, (int(w0 * scale), int(h0 * scale)), interpolation=cv2.INTER_AREA) if scale != 1.0 else rgb
+    g = cv2.GaussianBlur(cv2.cvtColor(img, cv2.COLOR_RGB2GRAY), (3, 3), 0).astype(np.float32)
+    H, W = g.shape
+    m = cv2.boxFilter(g, -1, (7, 7))
+    std = np.sqrt(np.maximum(cv2.boxFilter(g * g, -1, (7, 7)) - m * m, 0))
+    n, lab, stats, _ = cv2.connectedComponentsWithStats((std < flat_std).astype(np.uint8), connectivity=4)
+    out, k = [], 4
+    for i in range(1, n):
+        x, y, w, h, area = (int(v) for v in stats[i])
+        if x <= 1 or y <= 1 or x + w >= W - 1 or y + h >= H - 1:
+            continue                                  # touches the picture's edge: a margin, not a box on the card
+        if w < min_w * W or h < min_h * H or area < min_fill * w * h:
+            continue
+        level = float(np.median(g[y:y + h, x:x + w][lab[y:y + h, x:x + w] == i]))
+        sides = [g[y:y + h, max(0, x - 3 - k):max(0, x - 3)], g[y:y + h, x + w + 3:x + w + 3 + k],
+                 g[max(0, y - 3 - k):max(0, y - 3), x:x + w], g[y + h + 3:y + h + 3 + k, x:x + w]]
+        if sum(1 for e in sides if e.size and abs(float(np.median(e)) - level) >= min_step) >= min_sides:
+            out.append((int(x / scale), int(y / scale), int(w / scale), int(h / scale)))
+    return out
+
+
+def _signature_covered(image, tokens) -> bool:
+    """A covered box where the holder signs: from the last printed value (date of birth / PAN number, or the date
+    caption) down to the card's bottom. Any failure -> False (the earlier checks decide)."""
+    try:
+        import numpy as np
+
+        card = _card_tokens([t for t in tokens or [] if (t.x1 - t.x0) > 0 and (t.y1 - t.y0) > 0])
+        values = [t for t in card if _VALUE_LINE.search(str(getattr(t, "text", "")).upper())
+                  or _DOB_CAPTION.search(str(getattr(t, "text", "")).upper())]
+        if image is None or not values:
+            return False
+        anchor = max(values, key=lambda t: t.y1)
+        line = sorted(t.y1 - t.y0 for t in card)[len(card) // 2]
+        top = anchor.y0 - 2.5 * line
+        left, right = min(t.x0 for t in card), max(t.x1 for t in card)
+        # THE SIGNATURE CAPTION, when read, is printed UNDER the signature: a cover starts above it (2026-12-22, a
+        # levelled photo: the plain desk below the card, framed by the levelling fill, was taken for a sticker)
+        caption = next((t for t in card if any(c in _caption_letters(getattr(t, "text", ""))
+                                               for c in _SIGNATURE_CAPTIONS)), None)
+        for x, y, w, h in _covered_patches(np.asarray(image.convert("RGB"))):
+            inside = max(0.0, min(y + h, image.height) - max(y, top))
+            on_card = max(0.0, min(x + w, right) - max(x, left)) >= 0.6 * w   # not the photo around a held card
+            near = y <= anchor.y1 + 3 * line                                    # where the holder signs, not below
+            if caption is not None and y >= caption.y1 + 0.5 * line:
+                # WHOLLY below the caption -- the plain space under the card. Not a box level with it: a real PAN
+                # (2026-12-22) had its signature covered beside the "Digitally Signed" note, which reads as a caption
+                continue
+            if inside >= 0.6 * h and on_card and near:
+                return True
+        return False
+    except Exception:  # noqa: BLE001 - not judged here
+        logger.debug("covered-signature check failed", exc_info=True)
+        return False
+
+
 def _signed_below_values(image, tokens) -> bool:
     """A signature on a card whose "Signature" caption the OCR did not read (2026-12-15: 6 of 31 genuine PANs --
     old layouts, phone-screen photos -- went to review for "no signature"). The holder signs below the last printed
@@ -591,10 +656,52 @@ def _signed_below_values(image, tokens) -> bool:
         from PIL import Image as _Image
 
         big = judge(strip.resize((strip.width * 2, strip.height * 2), _Image.LANCZOS))
-        return not (big["status"] == presence.REJECTED and any(r in blank_codes for r in big["reasons"]))
+        if not (big["status"] == presence.REJECTED and any(r in blank_codes for r in big["reasons"])):
+            return True
+        return _signed_beside_birth_date(image, tokens, card, values, line, judge, blank_codes)
     except Exception:  # noqa: BLE001 - not established: a person looks
         logger.debug("signature strip below the values could not be judged", exc_info=True)
         return False
+
+
+_DATE_VALUE = re.compile(r"\d{2}\s*[/-]\s*\d{2}\s*[/-]\s*\d{4}|\b[0-3]\d[01]\d(?:19|20)\d{2}\b")
+
+
+def _signed_beside_birth_date(image, tokens, card, values, line, judge, blank_codes) -> bool:
+    """THE NEW-DESIGN PAN signs BESIDE the date-of-birth block (2026-12-18: at 1024 px the faint "Signature" caption
+    is not read and the strip under the date is empty; the ink sits right of "Date of Birth / 07/04/2005", under the
+    father's name). That space: right of the date block's text, from under the line above the date caption down to
+    the date's bottom; the card's own print whited out. Only blank / dot / line count as unsigned, as below."""
+    from PIL import ImageDraw
+
+    # the date block ONLY: the "Date of Birth" caption and a date -- never the PAN number, which also matches
+    # _VALUE_LINE and would move the space up beside the QR code
+    dob = [t for t in values if _DOB_CAPTION.search(str(getattr(t, "text", "")).upper())
+           or _DATE_VALUE.search(str(getattr(t, "text", "")).upper())]
+    if image is None or not dob:
+        return False
+    top_of_block = min(t.y0 for t in dob)
+    # down to the TOP of the date value: the faint printed caption "Signature" sits on the date's line (the OCR does
+    # not read it at 1024 px, so it is not whited out -- taken as ink, an unsigned card passed); the ink is above it
+    dates = [t for t in dob if _DATE_VALUE.search(str(getattr(t, "text", "")).upper()) and t.y0 >= top_of_block]
+    bottom = min(t.y0 for t in dates) if dates else max(t.y1 for t in dob)
+    above = [t.y1 for t in card if t.y1 <= top_of_block - 0.2 * line]
+    if not above:
+        return False
+    y0 = max(above) + 0.2 * line                     # under the father's-name line: never up into the QR / photo
+    x0 = max(t.x1 for t in dob) + 0.5 * line
+    card_width = max(t.x1 for t in card) - min(t.x0 for t in card)
+    x1 = min(image.width, x0 + 0.5 * card_width)
+    box = (int(x0), int(y0), int(x1), int(min(image.height, bottom)))
+    if box[2] - box[0] < 20 or box[3] - box[1] < 8:
+        return False
+    strip = image.convert("RGB").crop(box)
+    draw = ImageDraw.Draw(strip)
+    for t in tokens or []:                           # every printed word in that space is the card's, not ink
+        if t.y1 > box[1] and t.y0 < box[3] and t.x1 > box[0] and t.x0 < box[2] and _printed(t):
+            draw.rectangle([t.x0 - box[0] - 2, t.y0 - box[1] - 2, t.x1 - box[0] + 2, t.y1 - box[1] + 2], fill="white")
+    verdict = judge(strip)
+    return not (verdict["status"] == "REJECTED" and any(r in blank_codes for r in verdict["reasons"]))
 
 
 def _apply_signature_policy(image, tokens, checks: list, reasons: list, document_class=None) -> None:
@@ -613,6 +720,16 @@ def _apply_signature_policy(image, tokens, checks: list, reasons: list, document
     from app.agents.signature import config as _sig_config
 
     if _sig_config.policy() != "lenient":
+        return
+    # A COVERED SIGNATURE (2026-12-21, real PANs: a sticker over the signature space was VERIFIED -- the covered
+    # space's edges read as ink): a card that must carry a signature with a box laid over where it signs -> REVIEW
+    cls_ = str(getattr(document_class, "value", document_class) or "").upper()
+    if cls_ in _sig_config.card_signature_required() and not _sig_config.card_not_judged(
+            " ".join(str(getattr(t, "text", "")) for t in tokens or [])) and _signature_covered(image, tokens):
+        reasons[:] = [r for r in reasons if r not in ("SIGNATURE_CAPTION_MISSING", "SIGNATURE_STRIP_BLANK")]
+        checks[:] = [c for c in checks if c.name not in ("signature_present", "signature_not_blank")]
+        checks.append(QuickCheck(name="signature_not_blank", passed=False,
+                                 detail="the signature space on the card is covered (masked)"))
         return
     if "SIGNATURE_CAPTION_MISSING" in reasons:
         reasons[:] = [r for r in reasons if r != "SIGNATURE_CAPTION_MISSING"]
@@ -944,6 +1061,8 @@ def _near(caption: str, compact: str) -> bool:
 #: an e-PAN: the Income Tax Department's DIGITAL signature on the document (2026-12-16, real e-PAN PDFs)
 _EPAN_SIGNED = re.compile(r"DIGITALLYSIGNED|ELECTRONICALLYISSUED|EPANISAVALID|SIGNATURENOTVERIFIED|EPANINCOME")
 _PAN_NUMBER = re.compile(r"[A-Z]{5}\d{4}[A-Z]")
+_PAN_STRUCTURE_NUMBER = re.compile(r"[A-Z]{3}[ABCFGHLJPT][A-Z]\d{4}[A-Z]")
+_PAN_STRUCTURE_DATE = re.compile(r"\b[0-3]\d\s*[/-]\s*[01]\d\s*[/-]\s*(?:19|20)\d{2}\b")
 
 
 def is_epan(text: str) -> bool:
@@ -1166,6 +1285,10 @@ def pan_card_incomplete(tokens, image_size) -> str | None:
     # was REJECTED as a cut card)
     plain = re.sub(r"[^A-Z0-9]", "", raw.upper())
     has_pan = bool(re.search(r"[A-Z]{5}\d{4}[A-Z]", plain)) or _repaired_pan(DocumentClass.PAN, raw) is not None
+    # THE TOP CUT OFF (2026-12-22): neither header (INCOME TAX DEPARTMENT, GOVT. OF INDIA) is read and the first line
+    # runs into the top edge -- a card with its top in the image keeps a margin above its header
+    if not income_tax and not right and top < 1.0:
+        return "the top of the card (INCOME TAX DEPARTMENT / GOVT. OF INDIA) is not in the image"
     if (not _PAN_DATE.search(raw) or not has_pan) and min(top, bottom) < _PAN_EDGE_MARGIN:
         return "the card is cut at the " + ("bottom" if bottom <= top else "top") + " and printed values are missing"
     return None
@@ -1196,7 +1319,7 @@ def _pan_values_missing(tokens, image_size=None) -> str | None:
     return "the date of birth is not in the image: the card may be cut or unclear -- upload the whole card"
 
 
-def _pan_photo_missing(image, text: str) -> bool | None:
+def _pan_photo_missing(image, text: str, alt_image=None) -> bool | None:
     """True: a PAN that must carry its holder's photograph shows none; None: not judged (no image, switched off, a
     non-individual PAN, a minor's card, or the detector could not run). documents.yaml PAN photo_required."""
     from app.agents.signature import config as _sig_config
@@ -1219,9 +1342,17 @@ def _pan_photo_missing(image, text: str) -> bool | None:
             today = date.today()
             if today.year - born.year - ((today.month, today.day) < (born.month, born.day)) < int(under):
                 return None
+    # A MINOR'S CARD (2026-12-21, 3 real PANs went to REVIEW "photo missing"): issued while the holder was a minor, it
+    # prints "MINOR" where the photograph goes -- no photograph by design, also after the holder has come of age
+    if re.search(r"\bMINOR\b", text or "", re.I):
+        return None
     from app.agents.document_agent.face_presence import face_present
 
     found = face_present(image)
+    if not found and alt_image is not None and alt_image is not image:
+        # the OCR image that won (levelled / turned upright) -- a tilted upload hides an upright face (2026-12-22)
+        again = face_present(alt_image)
+        found = again if again is not None else found
     return None if found is None else not found
 
 
@@ -1299,7 +1430,7 @@ def _gate_dl(result: "QuickVerification", tokens=None, image_size=None, image=No
 
 
 def _gate_pan(result: "QuickVerification", text: str,
-              tokens=None, image_size=None, image=None) -> "QuickVerification":
+              tokens=None, image_size=None, image=None, alt_image=None) -> "QuickVerification":
     """Apply the identity gate to a PAN verdict (and a driving licence's, _gate_dl). Only ever downgrades."""
     if result.document_class is DocumentClass.DRIVING_LICENCE:
         return _gate_dl(result, tokens, image_size, image)
@@ -1318,7 +1449,7 @@ def _gate_pan(result: "QuickVerification", text: str,
     elif partial and _VERDICT_RANK.get("REVIEW", 0) > _VERDICT_RANK.get(result.status, 0):
         result.status = "REVIEW"        # a person (or a retake) decides; a genuine but unclear card is never FAILED here
 
-    missing_photo = _pan_photo_missing(image, text)
+    missing_photo = _pan_photo_missing(image, text, alt_image)
     if missing_photo is not None:
         result.checks.append(QuickCheck(name="photo_present", passed=not missing_photo,
                                         detail="no photograph found on the card" if missing_photo
@@ -1374,8 +1505,41 @@ def quick_verify_from_tokens(
         tokens, image=image, requested_class=requested_class,
         classification=classification)
     text = " ".join(str(getattr(t, "text", "") or "") for t in (tokens or []))
+    _cut_pan_not_a_mismatch(result, text, requested_class)
     return _gate_pan(result, text, tokens or [], getattr(image, "size", None),
-                     photo_image if photo_image is not None else image)
+                     photo_image if photo_image is not None else image,
+                     alt_image=image if photo_image is not None else None)
+
+
+# print only a PAN carries: its title ("Permanent Account Number Card", even its tail "...umber Card"), its department,
+# and the ABBREVIATED "GOVT. OF INDIA" (an Aadhaar prints "Government of India" in full)
+_PAN_ONLY_PRINT = re.compile(r"PERMANENTACCOUNT|INCOMETAX|UMBERCARD|GOVTOFIND")
+
+
+def _cut_pan_not_a_mismatch(result: "QuickVerification", text: str, requested_class: str | None) -> None:
+    """A PAN asked for, no class recognised, but print only a PAN carries is on the page: a PART of a PAN (the card cut
+    off), said as PAN_CARD_INCOMPLETE -- never "not the document asked for" (2026-12-22, owner: a cut card's reason was
+    wrong). A whole other document (an Aadhaar) carries none of this print and keeps its mismatch."""
+    wanted = str(requested_class or "").strip().upper().replace("-", "_")
+    if wanted != "PAN" or result.document_class is not DocumentClass.UNKNOWN:
+        return
+    upper = str(text or "").upper()
+    compact = re.sub(r"[^A-Z]", "", upper)
+    plain = re.sub(r"[^A-Z0-9]", "", upper)
+    pan_print = (bool(re.search(r"[A-Z]{5}\d{4}[A-Z]", plain)) or bool(_PAN_ONLY_PRINT.search(compact))
+                 or "आयकर" in text or "स्थायी लेखा" in text
+                 or ("SIGNATURE" in compact and ("FATHERSNAME" in compact or "DATEOFBIRTH" in compact)))
+    if not pan_print or "AADHAAR" in compact or "AADHAR" in compact or "UNIQUEIDENTIFICATION" in compact:
+        return
+    result.reason_codes = [r for r in result.reason_codes
+                           if r not in ("DOC_CLASS_UNRECOGNISED", "DOC_CLASS_MISMATCH")] + ["PAN_CARD_INCOMPLETE"]
+    for check in result.checks:
+        if check.name == "matches_requested_class":
+            check.passed = True
+            check.detail = "part of a PAN card (the rest is cut off)"
+    result.checks.append(QuickCheck(name="pan_card_complete", passed=False,
+                                    detail="only part of the PAN card is in the image"))
+    result.status = "FAIL"
 
 
 def _verdict_from_text(
@@ -1508,6 +1672,13 @@ def classify(
     # lost its nationality to OCR, and one whose state code read as "120V".
     if raw and _MRZ_LINE1.search(raw.replace(" ", "")):
         scores[DocumentClass.PASSPORT] = scores.get(DocumentClass.PASSPORT, 0.0) + 0.40
+    # A PAN CARD BY ITS STRUCTURE (2026-12-21, a real PAN photo whose header captions were lost to glare: number, name,
+    # father and date of birth all read, class score 0.0 -> REJECTED). A PAN-format number (4th letter a holder type)
+    # with the father's-name caption and a date of birth is printed together only on a PAN card: an ITR / Form 16 has
+    # the number but no father's caption, a voter ID / licence the captions but no PAN.
+    if (_PAN_STRUCTURE_NUMBER.search(text_compact) and "FATHERSNAME" in text_compact
+            and ("DATEOFBIRTH" in text_compact or _PAN_STRUCTURE_DATE.search(raw or ""))):
+        scores[DocumentClass.PAN] = scores.get(DocumentClass.PAN, 0.0) + 0.35
 
     best = max(
         scores,

@@ -72,6 +72,18 @@ def _any_document(content: bytes) -> bool:
                if ext not in (".pdf", ".webp") for sig in sigs)
 
 
+#: IPTC digital source types that mean "made by a generative model" (C2PA / IPTC vocabulary)
+_AI_SOURCE_TYPES = (b"trainedAlgorithmicMedia", b"compositeSynthetic", b"algorithmicMedia")
+
+
+def _ai_generated(content: bytes) -> bool:
+    """True when the file carries C2PA content credentials (a JUMBF "c2pa" manifest) that declare an AI-generated
+    source -- what ChatGPT / DALL-E, Adobe Firefly and other generators write into the images they make. Looked for
+    in the first 256 KB (the manifest sits in the header chunks). A photo without credentials is never touched."""
+    window = content[:262144]
+    return b"c2pa" in window and any(marker in window for marker in _AI_SOURCE_TYPES)
+
+
 def check(content: bytes, filename: str, *, limit: int | None = None, identity: bool = False) -> Verdict:
     """Whether these bytes may be processed as the document they claim to be.
     `limit` is the calling route's own size limit, when it has one. `identity`: a PAN / DL / voter ID / passport
@@ -92,6 +104,12 @@ def check(content: bytes, filename: str, *, limit: int | None = None, identity: 
     if head.startswith(_EXECUTABLE):
         return Verdict(False, "MALICIOUS_CONTENT", "The file is not a document.")
     if any(marker in content[:1024].lower() for marker in _SCRIPT_MARKERS):
+        # the same refusal, named precisely: an AI generator's content credentials embed its SVG logo, which is what
+        # matched here (2026-12-18, a ChatGPT-made PAN). Nothing refused before is let through; nothing new refused.
+        if _ai_generated(content):
+            return Verdict(False, "AI_GENERATED_IMAGE",
+                           "The image was made by an AI image generator (its content credentials say so); "
+                           "upload a photo or scan of the real document.")
         return Verdict(False, "MALICIOUS_CONTENT", "The file is not a document.")
     signatures = _SIGNATURES[suffix]
     # a PDF may carry a few bytes of junk before the header (the PDF spec

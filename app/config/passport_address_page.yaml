@@ -1,0 +1,22 @@
+# THE PASSPORT'S ADDRESS PAGE (the last page: father / mother / spouse, address, old passport, file number) --
+# app/agents/document_agent/fields/passport_address.py, 2026-12-02 (a real address-page photo was read as a passport
+# with only its number, then rejected: nothing a loan file needs from it -- the address -- came out).
+#
+# Captions are compared after removing spaces and punctuation, upper case (the OCR runs words together: "/NameofFathe",
+# "ll/NameofMother"); a caption matches when the token CONTAINS one of these, or a long prefix of one (>= min_prefix).
+captions:
+  father_name: ["NAMEOFFATHER", "LEGALGUARDIAN"]
+  mother_name: ["NAMEOFMOTHER"]
+  spouse_name: ["NAMEOFSPOUSE"]
+  address: ["ADDRESS"]
+  old_passport: ["OLDPASSPORTNO", "OLDPASSPORT"]
+  file_number: ["FILENO", "FILENUMBER"]
+min_prefix: 10            # "NAMEOFFATHE" (the R cut at the token's edge) still names the father's caption
+# the page is the address page when at least this many of the captions above are read and there is no MRZ
+min_captions: 2
+# a value belongs to a caption when it starts within this many caption heights below the caption's top (a blank
+# field -- no spouse -- must not take the next block's first line)
+value_within_heights: 3.0
+# shapes (structure, not words): a passport file number is two letters + 11-14 digits ("AB1234567890123")
+file_number_pattern: "[A-Z]{2}[0-9]{11,14}"
+pin_pattern: "(?<![0-9])[1-9][0-9]{5}(?![0-9])"

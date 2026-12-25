@@ -51,9 +51,23 @@ curl -F file=@pan.jpg -F operation=EXTRACT -F expected_type=PAN http://localhost
 | Status | Meaning |
 |---|---|
 | `SUCCESS` | the document is what the slot expects, and its fields read cleanly |
-| `REVIEW` | a person should look (e.g. a required field could not be read, figures do not reconcile) |
-| `REJECTED` | a different document, several documents in one slot, or an unusable photo |
+| `REVIEW` | a person should look (e.g. a required field could not be read, figures do not reconcile, two documents in one file) |
+| `REJECTED` | a different document, or an unusable photo |
 | `FAILED` | the file could not be processed |
+
+### PAN only and ITR only
+
+| Endpoint | Reads |
+|---|---|
+| `POST /api/v1/pan/verify-extract` | a PAN card (image or PDF) |
+| `POST /api/v1/itr/verify-extract` | an ITR acknowledgement (image or PDF) |
+
+Both verify first and return the fields only when the document passes. `status` is `VERIFIED`, `REVIEW` or `REJECTED`. Send `password` for a protected PDF. `GET /api/v1/pan/health` and `GET /api/v1/itr/health` say whether the reader is ready. The switches (`PAN_API_*`, `ITR_API_*`) are in `.env.example`.
+
+### Salary slips
+
+- Send `expected_type=SALARY_SLIP`, above all when an ITR or an ID card stands first in the file.
+- The latest month in the file is read. Slips of two different people in one file, a slip without a readable name, or figures that do not add up go to `REVIEW`.
 
 `GET /health` → `{"status": "ok"}`. Interactive docs: `/docs`.
 
@@ -87,7 +101,8 @@ No real documents are stored in this repository. The tests generate their own im
 | Path | What |
 |---|---|
 | `main.py` | the FastAPI app |
-| `app/api/routes/document_agent_api.py` | the endpoint |
+| `app/api/routes/document_agent_api.py` | the endpoint for every document |
+| `app/api/routes/pan_api.py`, `itr_api.py` | the PAN-only and ITR-only endpoints |
 | `app/agents/document_agent/` | classification, OCR pipeline, ID-card fields, the verify/extract workflow |
 | `app/agents/verification/` | the verdict rules |
 | `app/agents/financial/`, `bank_statement/`, `salary_slip/`, `itr/`, `sale_deed/` | the financial readers |

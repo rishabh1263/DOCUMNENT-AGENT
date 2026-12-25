@@ -35,7 +35,7 @@ import time
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-from app.agents.salary_slip.schemas import SalarySlipResult, SalarySlipStatus
+from app.agents.salary_slip.schemas import SalarySlipResult, SalarySlipStatus, SlipRead
 
 logger = logging.getLogger(__name__)
 
@@ -354,6 +354,8 @@ def _find_employer_name(lines: list[str]) -> str | None:
         if _COMPANY_SUFFIX_RE.search(line)
         or _GLUED_SUFFIX_RE.search(line.strip().upper().replace(" ", ""))
     ]
+    # 2026-12-25: "Absent, LLP, Suspension" (a kind of leave) and "(Formerly known as ..)" are not the employer
+    candidates = [i for i in candidates if not re.search(r"(?i),\s*LLP\s*,|\bformerly\b", lines[i])]
     # the glued suffix gets its space back ("ACMELIMITED" -> "ACME LIMITED")
     lines = [_GLUED_SUFFIX_RE.sub(lambda m: " " + m.group(1), l.strip())
              if _GLUED_SUFFIX_RE.search(l.strip()) else l for l in lines]
@@ -471,14 +473,91 @@ def _slip_complete(text: str) -> bool:
     return None not in (gross, ded, net) and abs((gross - ded) - net) < Decimal("1.00")
 
 
-def extract_salary_slip(path: str, first_page: str | None = None) -> SalarySlipResult:
+def slip_by_place(path: str, first_read: tuple | None = None, *, most: int | None = None, every: bool = False) -> SalarySlipResult | None:
+    """The slip on whichever of the first `most` pages it stands; None when none of them is a slip."""
+    return _from_place(path, first_read, time.perf_counter(), most, every=every)
+
+
+def _from_place(path: str, first_read: tuple | None, started: float, most: int | None = None,
+                texts: dict | None = None, every: bool = False) -> SalarySlipResult | None:
+    """The slip read by the place of its words (by_place.py), or None: no slip page found, several months on one page,
+    or the reader is switched off -- the line reader below then does what it did."""
+    from app.agents.salary_slip import by_place
+
+    if not by_place.enabled():
+        return None
+    try:
+        doc = by_place.read_document(path, first_read if ocr_enabled() else None, pictures=ocr_enabled(), most=most, texts=texts, every=every)
+    except Exception as exc:  # noqa: BLE001 - the line reader still has its turn
+        logger.warning("salary slip not read by place: %s", type(exc).__name__)
+        return None
+    if doc is None:
+        return None
+    slip = doc.best
+    result = SalarySlipResult(status=SalarySlipStatus.SUCCESS, pages=doc.pages)
+    if doc.scanned:
+        result.warnings.append("Read by OCR (rapidocr" + (f", {doc.turned} page(s) auto-rotated" if doc.turned else "")
+                               + "): check the figures against the slip.")
+    if doc.pages > 1:
+        others = [s.period for s in sorted(doc.slips + doc.glanced, key=lambda s: s.when or (0, 0)) if s is not slip and s.period and s.period != slip.period]
+        result.warnings.append(f"The slip on page {slip.page + 1} of {doc.pages} was read"
+                               + (f" (other months in the file: {', '.join(dict.fromkeys(others))})" if others else "") + ".")
+    if doc.unread:
+        result.warnings.append(f"Page(s) {', '.join(str(n + 1) for n in doc.unread)} not read: a slip was found before them. "
+                               "Send all_slips=true to read every slip of the file.")
+    if len(doc.slips) > 1:
+        result.slips = [SlipRead(page=s.page + 1, pay_period=s.period, employee_name=s.fields.get("name"), gross_earnings=s.money.get("gross"),
+                                 total_deductions=s.money.get("deductions"), net_pay=s.money.get("net"), net_pay_reconciles=s.adds_up)
+                        for s in sorted(doc.slips, key=lambda s: s.page)]
+    result.several_people = by_place.people(doc.slips + doc.glanced) > 1
+    if result.several_people:
+        result.warnings.append("The slips of this file name more than one person; check which are the applicant's.")
+    result.employee_name = slip.fields.get("name")
+    result.employee_code = slip.fields.get("code")
+    result.designation = slip.fields.get("designation")
+    result.date_of_joining = slip.fields.get("joining")
+    result.pan_masked = slip.fields.get("pan")
+    result.uan_number = slip.fields.get("uan")
+    result.pay_period = slip.period
+    cells = [c.text for row in by_place.rows_of(slip.cells) for c in row]
+    result.employer_name = _find_employer_name([t for t in cells if len(re.sub(r"[^A-Za-z]", "", _COMPANY_SUFFIX_RE.sub("", t))) >= 3])
+    result.employer_name = result.employer_name or slip.fields.get("employer")
+    if result.employer_name is None:
+        named = _value_after(cells, _with((), "employer"))
+        result.employer_name = (re.split(r",|\s{2,}", named, maxsplit=1)[0].strip(" :-") or None) if named else None
+    if result.employer_name is None:                                 # the file's slips share a letterhead: the one with no letter lost
+        result.employer_name = max(filter(None, (by_place.letterhead(s.cells) for s in [slip, *doc.slips])), key=len, default=None)
+    result.gross_earnings, result.total_deductions, result.net_pay = (slip.money.get(k) for k in ("gross", "deductions", "net"))
+    result.net_pay_reconciles, result.basic_salary = slip.adds_up, slip.basic
+    if slip.adds_up is not True:
+        # the line reader on the same words: its figures are taken when THEY add up (a layout only it knows)
+        lines = [l for l in _unglue(slip.text).split("\n") if l.strip()]
+        gross, less, net = (_amount_after(lines, c) for c in (_with(_GROSS_CAPTIONS, "gross"), _with(_DEDUCTIONS_CAPTIONS, "deductions"), _NET_PAY_CAPTIONS))
+        if None not in (gross, less, net) and net >= 500 and abs(gross - less - net) < Decimal("1.00"):
+            result.gross_earnings, result.total_deductions, result.net_pay, result.net_pay_reconciles = gross, less, net, True
+    # a later month whose figures do not add up: an older slip that does must not speak for it (a person looks)
+    later = [s for s in doc.slips if s.adds_up is False and slip.when and (s.when or (0, 0)) > slip.when]
+    if later and result.net_pay_reconciles:
+        result.net_pay_reconciles = None
+        result.warnings.append(f"The later slip of {later[0].period} (page {later[0].page + 1}) does not add up; check it.")
+    return _finish(result, started)
+
+
+def extract_salary_slip(path: str, first_page: str | None = None, first_read: tuple | None = None,
+                        every: bool = False) -> SalarySlipResult:
     """Read a salary slip's identity, period and pay figures. `first_page`: the scan probe's own OCR of page 1
     (financial agent) -- used when it already reads a COMPLETE slip (name, and net = gross - deductions), so the page
-    is not OCR'd a second time (2026-12-09); otherwise the slip is OCR'd as before."""
+    is not OCR'd a second time (2026-12-09); otherwise the slip is OCR'd as before. `first_read`: the same page's words
+    and picture, for the reader by place (2026-12-25)."""
     started = time.perf_counter()
 
     if not Path(path).exists():
         return SalarySlipResult(status=SalarySlipStatus.FAILED, errors=[f"File not found: {path}"])
+
+    texts: dict[int, tuple[str, dict]] = {}              # pages the reader by place has read already
+    placed = _from_place(path, first_read, started, texts=texts, every=every)
+    if placed is not None:
+        return placed
 
     from app.agents.document_agent import scan_text
 
@@ -525,8 +604,8 @@ def extract_salary_slip(path: str, first_page: str | None = None) -> SalarySlipR
         while index < len(order):
             wanted = order[index]
             index += 1
-            for page_text, info in scan_text.iter_scanned_pages(path, document_type="SALARY_SLIP", max_pages=1,
-                                                                pages=[wanted]):
+            for page_text, info in ([texts[wanted]] if wanted in texts else scan_text.iter_scanned_pages(
+                    path, document_type="SALARY_SLIP", max_pages=1, pages=[wanted])):
                 page_texts.append(page_text)
                 engine = info.get("engine", engine)
                 rotated += bool(info.get("rotated"))
@@ -599,6 +678,11 @@ def extract_salary_slip(path: str, first_page: str | None = None) -> SalarySlipR
     result.net_pay = _amount_after(lines, _NET_PAY_CAPTIONS)
     result.basic_salary = _amount_after(lines, _BASIC_CAPTIONS)
 
+    return _finish(result, started, lines)
+
+
+def _finish(result: SalarySlipResult, started: float, lines: list[str] | None = None) -> SalarySlipResult:
+    """What follows from the figures: the allowances, the one check, the confidence and the status."""
     # The rest of the earnings, where both figures were read and the
     # subtraction makes sense. A basic line larger than the printed total
     # means one of the two was misread, and reporting a negative
@@ -613,7 +697,8 @@ def extract_salary_slip(path: str, first_page: str | None = None) -> SalarySlipR
     # on a bank statement -- the arithmetic is the evidence, not the
     # presence of the fields.
     if (
-        result.gross_earnings is not None
+        lines is not None                       # read by place: the check was made there, on every reading
+        and result.gross_earnings is not None
         and result.total_deductions is not None
         and result.net_pay is not None
     ):

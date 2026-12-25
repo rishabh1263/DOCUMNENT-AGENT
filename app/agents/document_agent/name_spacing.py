@@ -45,8 +45,8 @@ TARGET_CROP_HEIGHT = CROP_HEIGHTS[0]
 #
 # psm 7 ("a single text line") is the natural fit and usually wins. It also
 # returns NOTHING at all on some crops: a Maharashtra smart-card licence whose
-# guardian token read "S/DWOfAJITSINGH" produced an empty result at both crop
-# heights under psm 7, so the name stayed unspaced and "AJITSINGH" was
+# guardian token read "S/DWOfRAMESHVERMA" produced an empty result at both crop
+# heights under psm 7, so the name stayed unspaced and "RAMESHVERMA" was
 # reported where the card prints "RAMESH VERMA". psm 6 ("a uniform block")
 # reads that same crop cleanly. Trying it second costs nothing on the crops
 # psm 7 already handles, because the search stops at the first success.
@@ -110,6 +110,86 @@ def tesseract_ready() -> bool:
         return False
     logger.info("Name spacing on: Tesseract %s (%s)", version, pytesseract.pytesseract.tesseract_cmd)
     return True
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# TESSERACT IN PROCESS (2026-12-21, PAN latency): the program costs ~250 ms a read (process start + model load);
+# tesserocr keeps the model loaded -> ~25 ms. A small pool of API objects per segmentation mode (an API object is not
+# thread-safe; the callers read from short-lived threads, so a thread-local one would be re-made every request).
+# ---------------------------------------------------------------------------------------------------------------
+import threading as _threading
+
+_API_POOL: dict[int, list] = {}
+_API_LOCK = _threading.Lock()
+_INPROC_BROKEN = False
+
+
+def _inprocess_on() -> bool:
+    return not _INPROC_BROKEN and (os.getenv("NAME_SPACING_INPROCESS", "true") or "true").strip().lower() not in {
+        "0", "false", "no", "off"}
+
+
+def _tessdata_dir() -> str | None:
+    prefix = (os.getenv("TESSDATA_PREFIX") or "").strip()
+    if prefix and os.path.isdir(prefix):
+        return prefix
+    try:
+        import pytesseract
+
+        cmd = pytesseract.pytesseract.tesseract_cmd
+        cmd = cmd if os.path.isabs(cmd) else (shutil.which(cmd) or "")
+        folder = os.path.join(os.path.dirname(cmd), "tessdata") if cmd else ""
+        return folder if folder and os.path.isdir(folder) else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _words_data(crop, mode: int) -> dict:
+    """{"text": [...], "conf": [...]} of the words Tesseract reads in `crop` at page-segmentation `mode` -- in process
+    when tesserocr is there, else the Tesseract program (pytesseract.image_to_data), exactly as before."""
+    global _INPROC_BROKEN
+    if _inprocess_on():
+        api = None
+        try:
+            import tesserocr
+
+            with _API_LOCK:
+                free = _API_POOL.setdefault(mode, [])
+                api = free.pop() if free else None
+            if api is None:
+                folder = _tessdata_dir()
+                try:
+                    api = (tesserocr.PyTessBaseAPI(path=folder, lang="eng", psm=mode) if folder
+                           else tesserocr.PyTessBaseAPI(lang="eng", psm=mode))
+                except Exception as exc:  # noqa: BLE001 - no model here: the program from now on, said once
+                    _INPROC_BROKEN = True
+                    logger.warning("Name spacing: in-process Tesseract unavailable (%s); using the program",
+                                   type(exc).__name__)
+                    raise ImportError from exc
+            try:
+                api.SetImage(crop)
+                api.Recognize()
+                level = tesserocr.RIL.WORD
+                texts, confs = [], []
+                iterator = api.GetIterator()
+                for r in (tesserocr.iterate_level(iterator, level) if iterator is not None else []):
+                    try:
+                        word = r.GetUTF8Text(level) or ""
+                    except RuntimeError:          # tesserocr: "No text returned" for an empty word -- no word there
+                        continue
+                    texts.append(word)
+                    confs.append(float(r.Confidence(level)))
+                return {"text": texts, "conf": confs}
+            finally:
+                with _API_LOCK:
+                    _API_POOL.setdefault(mode, []).append(api)
+        except ImportError:
+            _INPROC_BROKEN = True
+        except Exception as exc:  # noqa: BLE001 - the program below reads it as before
+            logger.debug("in-process Tesseract failed (%s: %s); using the program", type(exc).__name__, str(exc)[:120])
+    import pytesseract
+
+    return pytesseract.image_to_data(crop, config=f"--psm {mode}", output_type=pytesseract.Output.DICT)
 
 
 def _letters(text: str) -> str:
@@ -286,9 +366,7 @@ def _read_crop(base, target: int, original: str, mode: int = 7) -> str | None:
         crop = base.resize(
             (max(8, int(base.width * ratio)), target), Image.LANCZOS
         )
-        data = pytesseract.image_to_data(
-            crop, config=f"--psm {mode}", output_type=pytesseract.Output.DICT
-        )
+        data = _words_data(crop, mode)
     except Exception as exc:
         logger.debug(
             "Tesseract pass failed at %dpx psm%d: %s", target, mode, type(exc).__name__
@@ -433,7 +511,7 @@ def respace_token(image, token: OCRToken) -> str | None:
             ratio = target / base.height
             crop = base.resize((max(8, int(base.width * ratio)), target), Image.LANCZOS)
             for mode in CROP_MODES:
-                data = pytesseract.image_to_data(crop, config=f"--psm {mode}", output_type=pytesseract.Output.DICT)
+                data = _words_data(crop, mode)
                 words = [str(w).strip() for w, c in zip(data["text"], data["conf"])
                          if str(w).strip() and float(c) >= MIN_WORD_CONFIDENCE]
                 if len(words) < 2:

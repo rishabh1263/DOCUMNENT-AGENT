@@ -15,8 +15,25 @@ class SalarySlipStatus(str, Enum):
     FAILED = "FAILED"
 
 
+class SlipRead(BaseModel):
+    """One slip of a file that holds several (months, or people)."""
+
+    page: int
+    pay_period: str | None = None
+    employee_name: str | None = None
+    gross_earnings: Decimal | None = None
+    total_deductions: Decimal | None = None
+    net_pay: Decimal | None = None
+    net_pay_reconciles: bool | None = None
+
+
 class SalarySlipResult(BaseModel):
     status: SalarySlipStatus
+
+    #: Every slip that was read, when more than one was; the fields below are those of the one chosen (2026-12-25).
+    slips: list[SlipRead] = Field(default_factory=list)
+    #: The file's slips name more than one person: which one is the applicant's is for a person to say.
+    several_people: bool = False
 
     employer_name: str | None = None
     employee_name: str | None = None

@@ -173,6 +173,49 @@ def _extract_dob(tokens: list[OCRToken]) -> tuple[str | None, OCRToken | None]:
     return min(dates, key=lambda p: p[0])
 
 
+def _edits(a: str, b: str) -> int:
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
+
+
+def _garbled_caption(text: str) -> bool:
+    """A caption OCR garbled ("Nan", "Narne", "Fathers Nane" -- 2026-12-22, a card turned 135 degrees: "Nan" became the
+    holder's name): MIXED case (a PAN prints its names in capitals, its captions in title case) and within 2 edits of
+    NAME / FATHERSNAME. A capitals-only value ("RAM", "NAMAN") is never touched."""
+    letters = "".join(ch for ch in str(text or "") if ch.isalpha() and ch.isascii())
+    if not letters or letters.isupper() or not any(ch.isupper() for ch in letters):
+        return False
+    word = letters.upper()
+    return any(_edits(word, caption) <= 2 for caption in ("NAME", "FATHERSNAME")) and len(word) >= 3
+
+
+def _fuzzy_father_caption(tokens: list[OCRToken]) -> str | None:
+    """The compact text of a father's caption the fixed fragments miss (2026-12-21: "FT#/FatrsName"): ends in NAME and
+    the letters before NAME hold a 5-8 letter window within 2 edits of FATHERS. None when there is none."""
+    import re as _re
+
+    for t in sorted(tokens, key=lambda t: (t.cy, t.x0)):
+        key = compact(t.text)
+        letters = _re.sub(r"[^A-Z]", "", key)
+        if not letters.endswith("NAME"):
+            continue
+        head = letters[:-4]
+        # the window starts with F and holds a T: a mother's caption ("MOTHERSNAME", printed on newer cards) and
+        # other "...ERS NAME" words are never taken for the father's
+        if "MOTHER" in head:
+            continue
+        if any(w[0] == "F" and "T" in w and _edits(w, "FATHERS") <= 2
+               for n in range(5, 9) for i in range(0, max(1, len(head) - n + 1))
+               for w in [head[i:i + n]] if len(w) == n):
+            return key
+    return None
+
+
 def _labelled_name(
     tokens: list[OCRToken],
     labels: list[str],
@@ -336,11 +379,15 @@ def extract_pan_fields(tokens: list[OCRToken]) -> dict[str, tuple]:
 
     # "FATHERSNAME" contains "NAME": exclude father patterns from the
     # holder-name search so the two labels cannot collide.
+    # a father's caption the fixed fragments miss ("FT#/FatrsName", 2026-12-21) joins the father's captions -- and is
+    # kept out of the holder-name search
+    fuzzy = _fuzzy_father_caption(tokens) if find_label(tokens, _FATHER_LABELS) is None else None
+    father_labels = _FATHER_LABELS + ([fuzzy] if fuzzy else [])
     name, name_tok = _labelled_name(
-        tokens, _NAME_LABELS, ["name"], exclude=_FATHER_LABELS
+        tokens, _NAME_LABELS, ["name"], exclude=father_labels
     )
     father, father_tok = _labelled_name(
-        tokens, _FATHER_LABELS, ["father's name", "fathers name", "father", "fathrsname"]
+        tokens, father_labels, ["father's name", "fathers name", "father", "fathrsname"]
     )
 
     # Each label owns a distinct value token.
@@ -361,6 +408,7 @@ def extract_pan_fields(tokens: list[OCRToken]) -> dict[str, tuple]:
             if looks_like_name(t)
             and t.confidence >= FALLBACK_MIN_CONFIDENCE
             and compact(t.text) not in {"NAME", "FATHERSNAME"}
+            and not _garbled_caption(t.text)
         ]
         # NOT THE HEADER, NOT THE CAMERA'S CAPTION (2026-11-27, real PAN photos): the printed fields sit below the
         # department / government header band -- its Devanagari half read as "HRH" and became the holder's name on
@@ -406,7 +454,7 @@ def extract_pan_fields(tokens: list[OCRToken]) -> dict[str, tuple]:
         # only the holder's name, and reading order then published the card's "Card Not Valid unless Physically
         # Signed" note as the father. Reading order fills the father only on an unlabelled (older) layout.
         labelled = find_label(tokens, _NAME_LABELS, exclude=_FATHER_LABELS) is not None
-        father_caption = find_label(tokens, _FATHER_LABELS) is not None
+        father_caption = find_label(tokens, father_labels) is not None
         if father is None and free and (father_caption or not labelled):
             father, father_tok = normalize_name(free[0].text), free[0]
 
